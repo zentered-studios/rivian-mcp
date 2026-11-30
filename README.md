@@ -154,6 +154,12 @@ The local server adds `rivian_login` and `rivian_submit_otp` for this step. The 
 
 ## Support
 
+Ask a question or report a bug in [GitHub issues](https://github.com/zentered-studios/rivian-mcp/issues).
+
+Do not report a security problem in a public issue. Use [GitHub private vulnerability reporting](https://github.com/zentered-studios/rivian-mcp/security/advisories/new). See [SECURITY.md](SECURITY.md).
+
+## Referral
+
 If you are thinking about getting a Rivian, my referral code gets you benefits on your purchase and supports this project:
 
 [Get a Rivian R1 with referral benefits](https://rivian.com/configurations/list?reprCode=PATRICK4568756)
