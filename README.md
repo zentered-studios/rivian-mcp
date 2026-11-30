@@ -25,11 +25,11 @@ To skip GitHub, [deploy from a terminal](docs/cloudflare.md#set-it-up-from-a-ter
 1. Select the button and sign in to Cloudflare.
 2. Connect your GitHub account when asked.
 3. On **Create and deploy**, keep the suggested names and select **Deploy**.
-4. In the Worker's **Settings**, then **Build**, clear **Enable Preview Builds**.
+4. In the Worker's **Settings**, then **Build**, clear **Enable Preview Builds**. This setup uses one production recorder.
 
 See the [setup guide](docs/cloudflare.md#step-1-deploy) for screenshots and account sign-up.
 
-The first Rivian account that signs in becomes the owner. Connect right after you deploy.
+The first Rivian account that signs in becomes the owner. Until you sign in, anyone who finds your address can claim your copy, so connect right after you deploy.
 
 Cloudflare creates the storage and starts the server. It shows your address:
 
