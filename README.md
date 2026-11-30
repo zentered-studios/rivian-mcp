@@ -1,8 +1,15 @@
 # Rivian MCP
 
-Ask Claude or ChatGPT about your Rivian and its recorded drives. Host the recorder in your Cloudflare account, or use the local version for live vehicle data. Tool results go to the AI app you connect. See [data handling](docs/cloudflare.md#your-data).
+Ask Claude or ChatGPT about your Rivian and its recorded drives. This is an MCP (Model Context Protocol) server: it gives AI apps tools to read your vehicle data. The recorder is a small service in your Cloudflare account that saves your drives and charging sessions. Host it there, or use the local version for live vehicle data. Tool results go to the AI app you connect. See [data handling](docs/cloudflare.md#your-data).
+
+Neither mode saves your Rivian password. The hosted Worker keeps the session Rivian returns in your Cloudflare account. The local version keeps it in `~/.rivian-mcp/session.json`, readable only by you.
 
 It only reads from Rivian. It sends no commands to your vehicle and changes no settings. This project is unofficial and not affiliated with or endorsed by Rivian.
+
+|        | Needs                                                  | Records drives | Where data goes                                                                             |
+| ------ | ------------------------------------------------------ | -------------- | ------------------------------------------------------------------------------------------- |
+| Hosted | A Cloudflare account, a GitHub account (or Node.js 24) | Yes            | Your Cloudflare account: D1 database, Durable Object and KV. Tool results go to the AI app. |
+| Local  | Node.js 24 or newer                                    | No             | Session in `~/.rivian-mcp/session.json` on your machine. Tool results go to the AI app.     |
 
 ![Claude showing a recorded drive with its route on a map, distance, speed and elevation](docs/images/claude-show-drive.png)
 
@@ -23,11 +30,11 @@ To skip GitHub, [deploy from a terminal](docs/cloudflare.md#set-it-up-from-a-ter
 1. Select the button and sign in to Cloudflare.
 2. Connect your GitHub account when asked.
 3. On **Create and deploy**, keep the suggested names and select **Deploy**.
-4. In the Worker's **Settings**, then **Build**, clear **Enable Preview Builds**.
+4. In the Worker's **Settings**, then **Build**, clear **Enable Preview Builds**. This setup uses one production recorder.
 
 See the [setup guide](docs/cloudflare.md#step-1-deploy) for screenshots and account sign-up.
 
-The first Rivian account that signs in becomes the owner. Connect right after you deploy.
+The first Rivian account that signs in becomes the owner. Until you sign in, anyone who finds your address can claim your copy, so connect right after you deploy.
 
 Cloudflare creates the storage and starts the server. It shows your address:
 
@@ -68,27 +75,27 @@ ChatGPT and Codex work too: [Connect ChatGPT](docs/cloudflare.md#connect-chatgpt
 
 ### Take your drives to Roadbook
 
-Export your route, places and stats for [Roadbook](https://roadbook.us), an electric road-trip planner. Importing requires a Roadbook connector with an `import_drive` tool. Check its availability and privacy settings before sending a drive. See the [export format](docs/roadbook.md).
+Export your route, places and stats for [Roadbook](https://roadbook.us), an electric road-trip planner also built by Zentered Studios. Importing requires a connector for Roadbook with an `import_drive` tool. Check its availability and privacy settings before sending a drive. See the [export format](docs/roadbook.md).
 
 ### Tools
 
-| Tool                           | What it does                                                        |
-| ------------------------------ | ------------------------------------------------------------------- |
-| `show_status`                  | Live dashboard: doors, locks, tires, battery, charging and updates  |
-| `show_drive`                   | One drive with its route map and speed, energy and elevation charts |
-| `show_stats`                   | Totals and efficiency for a period, with every route on one map     |
-| `show_charging`                | Charging sessions with energy added, power and battery level curves |
-| `list_drives`                  | Drives with places, local times, energy, elevation and quality      |
-| `get_drive`                    | One drive as a GeoJSON Feature with the route and all stats         |
-| `export_drive`                 | One drive or a date range as a Roadbook payload, GeoJSON or GPX     |
-| `recorder_status`              | Whether the recorder is signed in and connected                     |
-| `rivian_get_user_info`         | Your account, vehicles and software versions                        |
-| `rivian_get_vehicle_state`     | Live battery, doors, tires, location, climate and OTA status        |
-| `rivian_get_ota_status`        | Current and available software versions                             |
-| `rivian_get_charging_session`  | Active charging session                                             |
-| `rivian_get_charging_history`  | Past charging sessions with energy, cost and location               |
-| `rivian_get_charging_schedule` | Your charging schedule                                              |
-| `rivian_get_drivers_and_keys`  | Drivers and their phone keys and key fobs                           |
+| Tool                           | What it does                                                                                |
+| ------------------------------ | ------------------------------------------------------------------------------------------- |
+| `show_status`                  | Live dashboard: doors, locks, tires, battery, charging and updates                          |
+| `show_drive`                   | One drive with its route map and speed, energy and elevation charts                         |
+| `show_stats`                   | Totals and efficiency for a period, with every route on one map                             |
+| `show_charging`                | Charging sessions with energy added, power and battery level curves                         |
+| `list_drives`                  | Drives with places, local times, energy, elevation and quality                              |
+| `get_drive`                    | One drive as a GeoJSON Feature with the route and all stats                                 |
+| `export_drive`                 | One drive or a date range as a Roadbook payload, GeoJSON or GPX                             |
+| `recorder_status`              | Whether the recorder is signed in and connected                                             |
+| `rivian_get_user_info`         | Your account, vehicles and software versions                                                |
+| `rivian_get_vehicle_state`     | Live battery, doors, tires, location, climate and OTA (over-the-air software update) status |
+| `rivian_get_ota_status`        | Current and available software versions                                                     |
+| `rivian_get_charging_session`  | Active charging session                                                                     |
+| `rivian_get_charging_history`  | Past charging sessions with energy, cost and location                                       |
+| `rivian_get_charging_schedule` | Your charging schedule                                                                      |
+| `rivian_get_drivers_and_keys`  | Drivers and their phone keys and key fobs                                                   |
 
 Cost, updates, where your data lives and how to remove it are in [docs/cloudflare.md](docs/cloudflare.md).
 
@@ -113,6 +120,8 @@ rivian stats
 
 The CLI reads `RIVIAN_EMAIL` and `RIVIAN_PASSWORD` from the environment, or asks for them. Password and one-time-code prompts require an interactive terminal.
 
+To keep your password out of your shell history, do not put it on the command line. Let the CLI ask for it: the prompt hides what you type.
+
 ### Local MCP server
 
 ```bash
@@ -121,6 +130,8 @@ claude mcp add rivian \
   -e RIVIAN_PASSWORD=your-password \
   -- npx rivian-mcp
 ```
+
+This puts your password on the command line, so your shell history keeps it, and Claude Code stores it in its config file. To avoid that, run `npx rivian-mcp ota` once and enter the password at the prompt. The CLI saves the session to `~/.rivian-mcp/session.json`, and the local server restores it on launch. The server needs `RIVIAN_PASSWORD` only to sign in again.
 
 <details>
 <summary>Manual config</summary>
@@ -142,6 +153,8 @@ Add to `~/.claude.json` or your project's `.mcp.json`:
 }
 ```
 
+The config file stores your password in plain text. Keep it out of version control, or sign in with the CLI as above and leave `RIVIAN_PASSWORD` out.
+
 </details>
 
 Rivian asks for a one-time code on every new sign-in:
@@ -153,6 +166,12 @@ Rivian asks for a one-time code on every new sign-in:
 The local server adds `rivian_login` and `rivian_submit_otp` for this step. The CLI and the local server share the session in `~/.rivian-mcp/session.json`. It is reused for up to 90 days.
 
 ## Support
+
+Ask a question or report a bug in [GitHub issues](https://github.com/zentered-studios/rivian-mcp/issues).
+
+Do not report a security problem in a public issue. Use [GitHub private vulnerability reporting](https://github.com/zentered-studios/rivian-mcp/security/advisories/new). See [SECURITY.md](SECURITY.md).
+
+## Referral
 
 If you are thinking about getting a Rivian, my referral code gets you benefits on your purchase and supports this project:
 
@@ -184,8 +203,8 @@ See [tool-call examples](docs/examples.md) for JSON arguments.
 The plugin documents the Rivian API fields, authentication and formatters for Claude Code.
 
 ```bash
-claude /plugin marketplace add zentered-studios/rivian-mcp
-claude /plugin install rivian-mcp@rivian-ai
+claude plugin marketplace add zentered-studios/rivian-mcp
+claude plugin install rivian-mcp@rivian-ai
 ```
 
 ## References
@@ -193,3 +212,7 @@ claude /plugin install rivian-mcp@rivian-ai
 - [Rivian API Docs](https://rivian-api.kaedenb.org/app/), community-maintained
 - [rivian-python-client](https://github.com/bretterer/rivian-python-client), the Python client this is based on
 - [home-assistant-rivian](https://github.com/bretterer/home-assistant-rivian), the Home Assistant integration
+
+---
+
+Built and maintained by [Zentered Studios](https://zentered-studios.com). [MIT license](LICENSE).
