@@ -1,6 +1,6 @@
 # Rivian MCP
 
-Ask Claude or ChatGPT about your Rivian and its recorded drives. Host the recorder in your Cloudflare account, or use the local version for live vehicle data. Tool results go to the AI app you connect. See [data handling](docs/cloudflare.md#your-data).
+Ask Claude or ChatGPT about your Rivian and its recorded drives. This is an MCP (Model Context Protocol) server: it gives AI apps tools to read your vehicle data. The recorder is a small service in your Cloudflare account that saves your drives and charging sessions. Host it there, or use the local version for live vehicle data. Tool results go to the AI app you connect. See [data handling](docs/cloudflare.md#your-data).
 
 Neither mode saves your Rivian password. The hosted Worker keeps the session Rivian returns in your Cloudflare account. The local version keeps it in `~/.rivian-mcp/session.json`, readable only by you.
 
@@ -70,7 +70,7 @@ ChatGPT and Codex work too: [Connect ChatGPT](docs/cloudflare.md#connect-chatgpt
 
 ### Take your drives to Roadbook
 
-Export your route, places and stats for [Roadbook](https://roadbook.us), an electric road-trip planner. Importing requires a Roadbook connector with an `import_drive` tool. Check its availability and privacy settings before sending a drive. See the [export format](docs/roadbook.md).
+Export your route, places and stats for [Roadbook](https://roadbook.us), an electric road-trip planner. Importing requires a connector for Roadbook with an `import_drive` tool. Check its availability and privacy settings before sending a drive. See the [export format](docs/roadbook.md).
 
 ### Tools
 
@@ -85,7 +85,7 @@ Export your route, places and stats for [Roadbook](https://roadbook.us), an elec
 | `export_drive`                 | One drive or a date range as a Roadbook payload, GeoJSON or GPX     |
 | `recorder_status`              | Whether the recorder is signed in and connected                     |
 | `rivian_get_user_info`         | Your account, vehicles and software versions                        |
-| `rivian_get_vehicle_state`     | Live battery, doors, tires, location, climate and OTA status        |
+| `rivian_get_vehicle_state`     | Live battery, doors, tires, location, climate and OTA (over-the-air software update) status        |
 | `rivian_get_ota_status`        | Current and available software versions                             |
 | `rivian_get_charging_session`  | Active charging session                                             |
 | `rivian_get_charging_history`  | Past charging sessions with energy, cost and location               |
