@@ -6,10 +6,10 @@ Neither mode saves your Rivian password. The hosted Worker keeps the session Riv
 
 It only reads from Rivian. It sends no commands to your vehicle and changes no settings. This project is unofficial and not affiliated with or endorsed by Rivian.
 
-|        | Needs                                                  | Records drives | Where data goes                                                                                  |
-| ------ | ------------------------------------------------------ | -------------- | ------------------------------------------------------------------------------------------------ |
-| Hosted | A Cloudflare account, a GitHub account (or Node.js 24) | Yes            | Your Cloudflare account: D1 database, Durable Object and KV. Tool results go to the AI app.      |
-| Local  | Node.js 24 or newer                                    | No             | Session in `~/.rivian-mcp/session.json` on your machine. Tool results go to the AI app.         |
+|        | Needs                                                  | Records drives | Where data goes                                                                             |
+| ------ | ------------------------------------------------------ | -------------- | ------------------------------------------------------------------------------------------- |
+| Hosted | A Cloudflare account, a GitHub account (or Node.js 24) | Yes            | Your Cloudflare account: D1 database, Durable Object and KV. Tool results go to the AI app. |
+| Local  | Node.js 24 or newer                                    | No             | Session in `~/.rivian-mcp/session.json` on your machine. Tool results go to the AI app.     |
 
 ![Claude showing a recorded drive with its route on a map, distance, speed and elevation](docs/images/claude-show-drive.png)
 
@@ -79,23 +79,23 @@ Export your route, places and stats for [Roadbook](https://roadbook.us), an elec
 
 ### Tools
 
-| Tool                           | What it does                                                        |
-| ------------------------------ | ------------------------------------------------------------------- |
-| `show_status`                  | Live dashboard: doors, locks, tires, battery, charging and updates  |
-| `show_drive`                   | One drive with its route map and speed, energy and elevation charts |
-| `show_stats`                   | Totals and efficiency for a period, with every route on one map     |
-| `show_charging`                | Charging sessions with energy added, power and battery level curves |
-| `list_drives`                  | Drives with places, local times, energy, elevation and quality      |
-| `get_drive`                    | One drive as a GeoJSON Feature with the route and all stats         |
-| `export_drive`                 | One drive or a date range as a Roadbook payload, GeoJSON or GPX     |
-| `recorder_status`              | Whether the recorder is signed in and connected                     |
-| `rivian_get_user_info`         | Your account, vehicles and software versions                        |
-| `rivian_get_vehicle_state`     | Live battery, doors, tires, location, climate and OTA (over-the-air software update) status        |
-| `rivian_get_ota_status`        | Current and available software versions                             |
-| `rivian_get_charging_session`  | Active charging session                                             |
-| `rivian_get_charging_history`  | Past charging sessions with energy, cost and location               |
-| `rivian_get_charging_schedule` | Your charging schedule                                              |
-| `rivian_get_drivers_and_keys`  | Drivers and their phone keys and key fobs                           |
+| Tool                           | What it does                                                                                |
+| ------------------------------ | ------------------------------------------------------------------------------------------- |
+| `show_status`                  | Live dashboard: doors, locks, tires, battery, charging and updates                          |
+| `show_drive`                   | One drive with its route map and speed, energy and elevation charts                         |
+| `show_stats`                   | Totals and efficiency for a period, with every route on one map                             |
+| `show_charging`                | Charging sessions with energy added, power and battery level curves                         |
+| `list_drives`                  | Drives with places, local times, energy, elevation and quality                              |
+| `get_drive`                    | One drive as a GeoJSON Feature with the route and all stats                                 |
+| `export_drive`                 | One drive or a date range as a Roadbook payload, GeoJSON or GPX                             |
+| `recorder_status`              | Whether the recorder is signed in and connected                                             |
+| `rivian_get_user_info`         | Your account, vehicles and software versions                                                |
+| `rivian_get_vehicle_state`     | Live battery, doors, tires, location, climate and OTA (over-the-air software update) status |
+| `rivian_get_ota_status`        | Current and available software versions                                                     |
+| `rivian_get_charging_session`  | Active charging session                                                                     |
+| `rivian_get_charging_history`  | Past charging sessions with energy, cost and location                                       |
+| `rivian_get_charging_schedule` | Your charging schedule                                                                      |
+| `rivian_get_drivers_and_keys`  | Drivers and their phone keys and key fobs                                                   |
 
 Cost, updates, where your data lives and how to remove it are in [docs/cloudflare.md](docs/cloudflare.md).
 
