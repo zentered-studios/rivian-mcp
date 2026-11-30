@@ -212,3 +212,7 @@ claude plugin install rivian-mcp@rivian-ai
 - [Rivian API Docs](https://rivian-api.kaedenb.org/app/), community-maintained
 - [rivian-python-client](https://github.com/bretterer/rivian-python-client), the Python client this is based on
 - [home-assistant-rivian](https://github.com/bretterer/home-assistant-rivian), the Home Assistant integration
+
+---
+
+Built and maintained by [Zentered Studios](https://zentered-studios.com). [MIT license](LICENSE).
