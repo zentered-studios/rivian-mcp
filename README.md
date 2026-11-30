@@ -184,8 +184,8 @@ See [tool-call examples](docs/examples.md) for JSON arguments.
 The plugin documents the Rivian API fields, authentication and formatters for Claude Code.
 
 ```bash
-claude /plugin marketplace add zentered-studios/rivian-mcp
-claude /plugin install rivian-mcp@rivian-ai
+claude plugin marketplace add zentered-studios/rivian-mcp
+claude plugin install rivian-mcp@rivian-ai
 ```
 
 ## References
