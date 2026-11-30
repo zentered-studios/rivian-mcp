@@ -2,6 +2,8 @@
 
 Ask Claude or ChatGPT about your Rivian and its recorded drives. Host the recorder in your Cloudflare account, or use the local version for live vehicle data. Tool results go to the AI app you connect. See [data handling](docs/cloudflare.md#your-data).
 
+Neither mode saves your Rivian password. The hosted Worker keeps the session Rivian returns in your Cloudflare account. The local version keeps it in `~/.rivian-mcp/session.json`, readable only by you.
+
 It only reads from Rivian. It sends no commands to your vehicle and changes no settings. This project is unofficial and not affiliated with or endorsed by Rivian.
 
 ![Claude showing a recorded drive with its route on a map, distance, speed and elevation](docs/images/claude-show-drive.png)
@@ -113,6 +115,8 @@ rivian stats
 
 The CLI reads `RIVIAN_EMAIL` and `RIVIAN_PASSWORD` from the environment, or asks for them. Password and one-time-code prompts require an interactive terminal.
 
+To keep your password out of your shell history, do not put it on the command line. Let the CLI ask for it: the prompt hides what you type.
+
 ### Local MCP server
 
 ```bash
@@ -121,6 +125,8 @@ claude mcp add rivian \
   -e RIVIAN_PASSWORD=your-password \
   -- npx rivian-mcp
 ```
+
+This puts your password on the command line, so your shell history keeps it, and Claude Code stores it in its config file. To avoid that, run `npx rivian-mcp ota` once and enter the password at the prompt. The CLI saves the session to `~/.rivian-mcp/session.json`, and the local server restores it on launch. The server needs `RIVIAN_PASSWORD` only to sign in again.
 
 <details>
 <summary>Manual config</summary>
@@ -141,6 +147,8 @@ Add to `~/.claude.json` or your project's `.mcp.json`:
   }
 }
 ```
+
+The config file stores your password in plain text. Keep it out of version control, or sign in with the CLI as above and leave `RIVIAN_PASSWORD` out.
 
 </details>
 
