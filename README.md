@@ -6,6 +6,11 @@ Neither mode saves your Rivian password. The hosted Worker keeps the session Riv
 
 It only reads from Rivian. It sends no commands to your vehicle and changes no settings. This project is unofficial and not affiliated with or endorsed by Rivian.
 
+|        | Needs                                                  | Records drives | Where data goes                                                                                  |
+| ------ | ------------------------------------------------------ | -------------- | ------------------------------------------------------------------------------------------------ |
+| Hosted | A Cloudflare account, a GitHub account (or Node.js 24) | Yes            | Your Cloudflare account: D1 database, Durable Object and KV. Tool results go to the AI app.      |
+| Local  | Node.js 24 or newer                                    | No             | Session in `~/.rivian-mcp/session.json` on your machine. Tool results go to the AI app.         |
+
 ![Claude showing a recorded drive with its route on a map, distance, speed and elevation](docs/images/claude-show-drive.png)
 
 ## Self-host on Cloudflare
