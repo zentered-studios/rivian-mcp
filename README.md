@@ -75,7 +75,7 @@ ChatGPT and Codex work too: [Connect ChatGPT](docs/cloudflare.md#connect-chatgpt
 
 ### Take your drives to Roadbook
 
-Export your route, places and stats for [Roadbook](https://roadbook.us), an electric road-trip planner. Importing requires a connector for Roadbook with an `import_drive` tool. Check its availability and privacy settings before sending a drive. See the [export format](docs/roadbook.md).
+Export your route, places and stats for [Roadbook](https://roadbook.us), an electric road-trip planner also built by Zentered Studios. Importing requires a connector for Roadbook with an `import_drive` tool. Check its availability and privacy settings before sending a drive. See the [export format](docs/roadbook.md).
 
 ### Tools
 
