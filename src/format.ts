@@ -618,6 +618,18 @@ function dropEmptySections(lines: (string | null)[]) {
   return lines.filter((l, i) => !(isHeader(l) && (lines[i + 1] === '' || i === lines.length - 1)))
 }
 
+// otaStatus values that mean an update is on its way, from the reference list
+const PENDING_OTA_STATUSES = new Set([
+  'available',
+  'ready_to_install',
+  'scheduled_to_install',
+  'install_countdown',
+  'awaiting_install',
+  'installing',
+])
+const OTA_PROGRESS =
+  'Download and install progress is in the vehicle state (rivian_get_vehicle_state or rivian stats).'
+
 export function formatOTAStatus(ota: OtaStatus | null | undefined) {
   if (!ota) return noData('software update data')
   const lines: (string | null)[] = []
@@ -637,16 +649,23 @@ export function formatOTAStatus(ota: OtaStatus | null | undefined) {
     lines.push(kv('Status', statusColor(otaStatus)))
   }
 
+  const status = otaStatus?.toLowerCase() ?? 'idle'
+  const pending = PENDING_OTA_STATUSES.has(status)
   if (hasUpdate(ota.availableOTAUpdateDetails)) {
     const available = ota.availableOTAUpdateDetails
     lines.push(kv('Update available', c.yellow(`v${available?.version}`)))
     if (available?.url) lines.push(kv('Release notes', available.url))
-  } else if (otaStatus && otaStatus.toLowerCase() !== 'idle') {
-    lines.push('')
-    lines.push(`  ${c.yellow('⏳')} Flagged for update. Details pending.`)
+    if (pending) lines.push('', `  ${OTA_PROGRESS}`)
+  } else if (pending) {
+    lines.push('', `  ${c.yellow('⏳')} Update pending (${otaStatus}). ${OTA_PROGRESS}`)
+  } else if (status === 'failed') {
+    lines.push('', `  ${c.red('✗')} Last update failed. No update is listed as available.`)
+  } else if (status === 'success') {
+    lines.push('', `  ${c.green('✓')} Last update succeeded. Software is up to date.`)
+  } else if (status !== 'idle') {
+    lines.push('', `  Update status: ${otaStatus}. No update is listed as available.`)
   } else {
-    lines.push('')
-    lines.push(`  ${c.green('✓')} Software is up to date.`)
+    lines.push('', `  ${c.green('✓')} Software is up to date.`)
   }
 
   return lines.filter((l) => l !== null).join('\n')

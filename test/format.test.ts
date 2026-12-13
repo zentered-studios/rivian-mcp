@@ -200,6 +200,36 @@ describe('formatOTAStatus', () => {
     assert.match(out, /v2025\.46\.0/)
     assert.match(out, /Available/)
   })
+
+  const withStatus = (value: string) =>
+    strip(formatOTAStatus({ ...otaDetails, vehicleState: { otaStatus: { value } } }))
+
+  test('reports a pending update and points to vehicle state for progress', () => {
+    for (const status of ['Available', 'Ready_To_Install', 'Installing', 'Awaiting_Install']) {
+      const out = withStatus(status)
+      assert.match(out, new RegExp(`Update pending \\(${status}\\)`), status)
+      assert.match(out, /rivian_get_vehicle_state/, status)
+      assert.doesNotMatch(out, /Flagged|up to date/, status)
+    }
+  })
+
+  test('reports a failed update as failed', () => {
+    const out = withStatus('Failed')
+    assert.match(out, /Last update failed\./)
+    assert.doesNotMatch(out, /Flagged|pending|up to date/i)
+  })
+
+  test('reports a successful update as up to date', () => {
+    const out = withStatus('Success')
+    assert.match(out, /Last update succeeded\. Software is up to date\./)
+    assert.doesNotMatch(out, /Flagged|pending/i)
+  })
+
+  test('prints an unknown status as is', () => {
+    const out = withStatus('Something_New')
+    assert.match(out, /Update status: Something_New\. No update is listed as available\./)
+    assert.doesNotMatch(out, /Flagged|pending|up to date/i)
+  })
 })
 
 // ── formatChargingHistory ───────────────────────────────────────────
