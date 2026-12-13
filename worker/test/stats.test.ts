@@ -15,7 +15,7 @@ import {
 } from '../src/stats.ts'
 
 const PACK = 142.21
-const at = (ts: number, socPct: number): BatterySample => ({ ts, socPct, packEnergyKwh: PACK })
+const at = (ts: number, socPct: number): BatterySample => ({ ts, socPct, packCapacityKwh: PACK })
 
 test('elevation ignores changes below the noise threshold', () => {
   assert.deepEqual(elevation([100, 101, 102, 101, 100, 102]), {

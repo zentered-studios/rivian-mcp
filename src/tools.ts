@@ -20,6 +20,15 @@ const SIGNED_IN = 'Requires a signed-in Rivian session and returns an error with
 const FIRST_VEHICLE = 'Reads the first vehicle on the account.'
 const NO_COMMANDS = 'Read-only: sends no command to the vehicle.'
 
+// Fields whose display unit comes from the account settings
+const UNIT_FIELDS = [
+  'distanceToEmpty',
+  'vehicleMileage',
+  'gnssSpeed',
+  'cabinClimateInteriorTemperature',
+  'cabinClimateDriverTemperature',
+]
+
 export function text(str: string) {
   return { content: [{ type: 'text' as const, text: str }] }
 }
@@ -45,8 +54,9 @@ export function registerQueryTools(server: McpServer, ctx: QueryContext): void {
       description: [
         'Get the account owner and each vehicle on the account: name, model, VIN, trim, drive system,',
         'colors, wheels, build date, installed software version and any available update with a',
-        'release notes link. Use it to identify the vehicle or the account. For update progress use',
-        'rivian_get_ota_status; for live readings use rivian_get_vehicle_state. Returns readable text.',
+        'release notes link. Use it to identify the vehicle or the account. For the update status use',
+        'rivian_get_ota_status; for download and install progress and live readings use',
+        'rivian_get_vehicle_state. Returns readable text.',
         SIGNED_IN,
         NO_COMMANDS,
       ].join(' '),
@@ -60,10 +70,12 @@ export function registerQueryTools(server: McpServer, ctx: QueryContext): void {
     {
       description: [
         'Get the live vehicle state as readable text: battery level and range, doors, windows, tires,',
-        'location, climate, seat heating and ventilation, steering wheel heat, software versions, and',
-        'security and trailer status. Use it for how the vehicle is right now. For an active charge use',
-        'rivian_get_charging_session; for past charges use rivian_get_charging_history; for updates use',
-        'rivian_get_ota_status. Distances follow the unit set in the vehicle.',
+        'location, climate, seat heating and ventilation, steering wheel heat, software versions with',
+        'update download and install progress, and security and trailer status. Use it for how the',
+        'vehicle is right now. For an active charge use rivian_get_charging_session; for past charges',
+        'use rivian_get_charging_history; for whether an update is waiting use rivian_get_ota_status.',
+        'Range and cabin temperature use the account units when Rivian',
+        'returns them and say the unit is the vehicle setting otherwise; capacity is kWh, altitude m.',
         FIRST_VEHICLE,
         SIGNED_IN,
         NO_COMMANDS,
@@ -83,9 +95,14 @@ export function registerQueryTools(server: McpServer, ctx: QueryContext): void {
     ({ properties }) =>
       query(async (s) => {
         const props = properties?.length ? new Set(properties) : undefined
-        return format.formatVehicleState(
-          await rivian.getVehicleState(s, await ctx.vehicleId(s), props),
-        )
+        const vehicleId = await ctx.vehicleId(s)
+        const needsUnits = !props || UNIT_FIELDS.some((f) => props.has(f))
+        // Units are optional detail: a failed settings query leaves them unlabeled
+        const [state, settings] = await Promise.all([
+          rivian.getVehicleState(s, vehicleId, props),
+          needsUnits ? rivian.getUserSettings(s).catch(() => null) : null,
+        ])
+        return format.formatVehicleState(state, settings)
       }),
   )
 
@@ -95,8 +112,9 @@ export function registerQueryTools(server: McpServer, ctx: QueryContext): void {
       description: [
         'Get the installed software version, the update status reported by the vehicle (for example idle)',
         'and any available update with its version and release notes link. Use it to check whether an',
-        'update is waiting. For the full account and vehicle list use rivian_get_user_info. Returns',
-        'readable text; shows "up to date" when no update is available.',
+        'update is waiting. For download and install progress use rivian_get_vehicle_state; for the',
+        'full account and vehicle list use rivian_get_user_info. Returns readable text; shows "up to',
+        'date" when no update is available.',
         FIRST_VEHICLE,
         SIGNED_IN,
         NO_COMMANDS,
@@ -139,9 +157,11 @@ export function registerQueryTools(server: McpServer, ctx: QueryContext): void {
     {
       description: [
         'List past charging sessions, newest first. Each row has date, start and end time, duration,',
-        'energy in kWh, cost or free, city, charging network and charger type (home, public or other).',
+        'energy in kWh, range added in km, cost or free, city, charging network and charger type (home,',
+        'public or other), plus the vehicle name when the sessions come from more than one vehicle.',
         'Use it for completed sessions. For a charge in progress use rivian_get_charging_session.',
-        'Returns readable text. Includes charging sessions from every vehicle on the account.',
+        'Returns readable text. Includes charging sessions from every vehicle on the account; when one',
+        "vehicle's history fails to load, it lists the rest and says the list is partial.",
         SIGNED_IN,
         NO_COMMANDS,
       ].join(' '),
@@ -158,9 +178,10 @@ export function registerQueryTools(server: McpServer, ctx: QueryContext): void {
       annotations: READ_ONLY,
     },
     ({ limit }) =>
-      query(async (s) =>
-        format.formatChargingHistory(await rivian.getAllChargingHistory(s), limit ?? 25),
-      ),
+      query(async (s) => {
+        const history = await rivian.getAllChargingHistory(s)
+        return format.formatChargingHistory(history?.sessions, limit ?? 25, history?.failed)
+      }),
   )
 
   server.registerTool(

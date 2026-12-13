@@ -122,7 +122,7 @@ describe('formatVehicleState', () => {
 
   test('shows altitude', () => {
     const out = strip(formatVehicleState(vehicleState))
-    assert.match(out, /Altitude\s+52\.3/)
+    assert.match(out, /Altitude\s+52\.3 m$/m)
   })
 
   test('contains all major sections', () => {
@@ -200,6 +200,36 @@ describe('formatOTAStatus', () => {
     assert.match(out, /v2025\.46\.0/)
     assert.match(out, /Available/)
   })
+
+  const withStatus = (value: string) =>
+    strip(formatOTAStatus({ ...otaDetails, vehicleState: { otaStatus: { value } } }))
+
+  test('reports a pending update and points to vehicle state for progress', () => {
+    for (const status of ['Available', 'Ready_To_Install', 'Installing', 'Awaiting_Install']) {
+      const out = withStatus(status)
+      assert.match(out, new RegExp(`Update pending \\(${status}\\)`), status)
+      assert.match(out, /rivian_get_vehicle_state/, status)
+      assert.doesNotMatch(out, /Flagged|up to date/, status)
+    }
+  })
+
+  test('reports a failed update as failed', () => {
+    const out = withStatus('Failed')
+    assert.match(out, /Last update failed\./)
+    assert.doesNotMatch(out, /Flagged|pending|up to date/i)
+  })
+
+  test('reports a successful update as up to date', () => {
+    const out = withStatus('Success')
+    assert.match(out, /Last update succeeded\. Software is up to date\./)
+    assert.doesNotMatch(out, /Flagged|pending/i)
+  })
+
+  test('prints an unknown status as is', () => {
+    const out = withStatus('Something_New')
+    assert.match(out, /Update status: Something_New\. No update is listed as available\./)
+    assert.doesNotMatch(out, /Flagged|pending|up to date/i)
+  })
 })
 
 // ── formatChargingHistory ───────────────────────────────────────────
@@ -236,6 +266,53 @@ describe('formatChargingHistory', () => {
   test('handles empty sessions', () => {
     const out = strip(formatChargingHistory([]))
     assert.match(out, /No charging history/)
+  })
+
+  test('shows range added in km', () => {
+    const out = strip(formatChargingHistory(chargingSessions))
+    assert.match(out, /Range/)
+    assert.match(out, /201 km/)
+    assert.match(out, /310 km/)
+  })
+
+  test('says the list is partial when a vehicle failed to load', () => {
+    const out = strip(
+      formatChargingHistory(chargingSessions, 25, [
+        { vehicleId: 'v2', name: 'Wagon', error: 'HTTP 502' },
+      ]),
+    )
+    assert.match(out, /Partial list: the history for Wagon failed to load \(HTTP 502\)\./)
+    assert.match(out, /48\.7 kWh/)
+  })
+
+  test('says the list is partial when the vehicles that loaded have no sessions', () => {
+    const out = strip(
+      formatChargingHistory([], 25, [{ vehicleId: 'v2', name: null, error: 'HTTP 502' }]),
+    )
+    assert.match(out, /No charging history found/)
+    assert.match(out, /Partial list: the history for v2 failed to load \(HTTP 502\)\./)
+  })
+
+  test('leaves out the vehicle column for a single vehicle', () => {
+    const one = chargingSessions.map((s) => ({ ...s, vehicleId: 'a', vehicleName: 'Truck' }))
+    const out = strip(formatChargingHistory(one))
+    assert.doesNotMatch(out, /Vehicle|Truck/)
+  })
+
+  test('names the vehicle when sessions come from more than one', () => {
+    const [first, second, third] = chargingSessions
+    const out = strip(
+      formatChargingHistory([
+        { ...first, vehicleId: 'a', vehicleName: 'Truck' },
+        { ...second, vehicleId: 'b', vehicleName: 'Wagon' },
+        { ...third, vehicleId: 'b', vehicleName: null },
+      ]),
+    )
+    assert.match(out, /Vehicle/)
+    assert.match(out, /Truck/)
+    assert.match(out, /Wagon/)
+    // A session without a name falls back to its vehicle id
+    assert.match(out, /^\s+Nov 10, 2025\s.*\sb\s/m)
   })
 })
 
@@ -574,7 +651,7 @@ describe('missing names and currency', () => {
             devices: [],
           },
         ],
-      } as never),
+      }),
     )
     assert.doesNotMatch(out, /undefined|null|invited/)
     assert.match(out, /Rivera/)
@@ -596,7 +673,7 @@ describe('missing names and currency', () => {
     const out = strip(
       formatDriversAndKeys({
         invitedUsers: [{ __typename: 'UnprovisionedUser', email: 'g@example.com' }],
-      } as never),
+      }),
     )
     assert.match(out, /g@example\.com \(invited\)/)
     assert.doesNotMatch(out, /undefined|null/)
@@ -608,7 +685,7 @@ describe('missing names and currency', () => {
         invitedUsers: [
           { __typename: 'UnprovisionedUser', email: 'g@example.com', status: 'pending' },
         ],
-      } as never),
+      }),
     )
     assert.match(out, /invited, pending/)
   })
@@ -645,8 +722,9 @@ describe('live charging session rounding', () => {
     assert.match(out, /Power\s+11\.2 kW/)
     assert.match(out, /Current\s+47 A/)
     assert.match(out, /Energy charged\s+7\.9 kWh/)
-    assert.match(out, /Range added\s+12\.3 miles/)
-    assert.match(out, /Time remaining\s+42 min/)
+    assert.match(out, /Range added\s+12\.3 \(unit unconfirmed\)$/m)
+    assert.match(out, /Time remaining\s+42 \(unit unconfirmed\)$/m)
+    assert.doesNotMatch(out, /miles|min\b/)
     assert.doesNotMatch(out, /\d\.\d{3}/)
   })
 
@@ -704,5 +782,47 @@ describe('0.0.0 update placeholder', () => {
     const out = strip(formatUserInfo(userInfo))
     assert.equal(out.match(/Software/g)?.length, 1)
     assert.match(out, /Software\s+v2025\.42\.0/)
+  })
+})
+
+describe('vehicle state units', () => {
+  const moving = {
+    ...vehicleState,
+    gnssSpeed: { timeStamp: 't', value: 25 },
+  }
+
+  test('labels capacity, altitude and speed in units the API uses', () => {
+    const out = strip(formatVehicleState(moving))
+    assert.match(out, /Capacity\s+131\.8 kWh$/m)
+    assert.match(out, /Altitude\s+52\.3 m$/m)
+    // 25 m/s
+    assert.match(out, /Speed\s+90 km\/h$/m)
+  })
+
+  test('does not claim a unit for range or cabin temperature without account settings', () => {
+    const out = strip(formatVehicleState(moving))
+    assert.match(out, /Range\s+218 \(km or mi, as set in the vehicle\)$/m)
+    assert.match(out, /Cabin temp\s+22 \(°C or °F, as set in the vehicle\)$/m)
+    assert.match(out, /Driver setpoint\s+21 \(°C or °F, as set in the vehicle\)$/m)
+    assert.match(out, /Odometer\s+24,510 km$/m)
+  })
+
+  test('uses miles and Fahrenheit when the account sets them', () => {
+    const out = strip(
+      formatVehicleState(moving, { distanceUnit: 'MILES', temperatureUnit: 'FAHRENHEIT' }),
+    )
+    assert.match(out, /Range\s+218 mi$/m)
+    assert.match(out, /Odometer\s+15,230 mi$/m)
+    assert.match(out, /Speed\s+56 mph$/m)
+    assert.match(out, /Cabin temp\s+22°F$/m)
+  })
+
+  test('uses km and Celsius when the account sets them', () => {
+    const out = strip(
+      formatVehicleState(moving, { distanceUnit: 'KILOMETERS', temperatureUnit: 'CELSIUS' }),
+    )
+    assert.match(out, /Range\s+218 km$/m)
+    assert.match(out, /Odometer\s+24,510 km$/m)
+    assert.match(out, /Cabin temp\s+22°C$/m)
   })
 })

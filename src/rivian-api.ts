@@ -172,6 +172,8 @@ export interface ChargingSchedule {
 export interface DriversAndKeys {
   vin?: string
   invitedUsers?: {
+    /** ProvisionedUser or UnprovisionedUser */
+    __typename?: string
     firstName?: string | null
     lastName?: string | null
     email: string
@@ -333,11 +335,6 @@ export async function getUserInfo(session: Session): Promise<UserInfo> {
       id
       vin
       name
-      roles
-      state
-      createdAt
-      updatedAt
-      vas { __typename vasVehicleId vehiclePublicKey }
       vehicle {
         __typename
         id
@@ -345,8 +342,6 @@ export async function getUserInfo(session: Session): Promise<UserInfo> {
         modelYear
         make
         model
-        expectedBuildDate
-        plannedBuildDate
         actualGeneralAssemblyDate
         mobileConfiguration {
           trimOption { optionId optionName }
@@ -363,7 +358,6 @@ export async function getUserInfo(session: Session): Promise<UserInfo> {
         }
       }
     }
-    registrationChannels { type }
   }
 }`,
     variables: null,
@@ -574,19 +568,46 @@ export async function getChargingHistory(
   return items.map(toSessionSummary)
 }
 
-// History for every vehicle on the account, newest first
-export async function getAllChargingHistory(session: Session): Promise<SessionSummary[] | null> {
+/** A vehicle whose charging history failed to load. */
+export interface FailedHistory {
+  vehicleId: string
+  name: string | null
+  error: string
+}
+
+/** Charging history across the account. The sessions are partial when `failed` is not empty. */
+export interface AccountChargingHistory {
+  sessions: SessionSummary[]
+  failed: FailedHistory[]
+}
+
+// History for every vehicle on the account, newest first. One failed vehicle does not hide the
+// others; it is listed in `failed`. When every vehicle fails, the first error is thrown.
+export async function getAllChargingHistory(
+  session: Session,
+): Promise<AccountChargingHistory | null> {
   const user = await getUserInfo(session)
   // A null user means an expired session, not an empty account
   if (!user) return null
-  const histories = await Promise.all(
-    (user.vehicles || []).map((v) => getChargingHistory(session, v.id)),
-  )
+  const vehicles = user.vehicles || []
+  const results = await Promise.allSettled(vehicles.map((v) => getChargingHistory(session, v.id)))
   // A null history means an expired session; surface that instead of a partial list
-  if (histories.some((h) => h === null)) return null
-  return (histories as SessionSummary[][])
-    .flat()
-    .sort((a, b) => new Date(b.startInstant).getTime() - new Date(a.startInstant).getTime())
+  if (results.some((r) => r.status === 'fulfilled' && r.value === null)) return null
+  const sessions: SessionSummary[] = []
+  const failed: FailedHistory[] = []
+  results.forEach((r, i) => {
+    if (r.status === 'fulfilled') sessions.push(...(r.value ?? []))
+    else {
+      const v = vehicles[i]
+      const error = r.reason instanceof Error ? r.reason.message : String(r.reason)
+      failed.push({ vehicleId: v.id, name: v.name || v.vehicle?.model || null, error })
+    }
+  })
+  if (failed.length && failed.length === results.length) {
+    throw (results[0] as PromiseRejectedResult).reason
+  }
+  sessions.sort((a, b) => new Date(b.startInstant).getTime() - new Date(a.startInstant).getTime())
+  return { sessions, failed }
 }
 
 // Map a V2 item to the flat shape formatChargingHistory expects

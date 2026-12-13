@@ -40,7 +40,7 @@ function drive(
   }
 }
 
-const soc = (ts: number, socPct: number): BatterySample => ({ ts, socPct, packEnergyKwh: PACK })
+const soc = (ts: number, socPct: number): BatterySample => ({ ts, socPct, packCapacityKwh: PACK })
 
 /** One sample a minute from `start` to `end` at 1.4 kW, the counter rising 1.26 kWh per hour. */
 function charge(start: number, end: number, offsetKwh = 0): BreakdownSample[] {
