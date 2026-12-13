@@ -375,6 +375,54 @@ test('describeParked reports the rates per bucket', () => {
   assert.match(text, /Other places: 40\.100, -105\.100 9\.0 h\./)
 })
 
+test('a lock that begins during a drive applies after the drive, not before it', () => {
+  // The doors lock themselves while driving: unlocked at the garage, locked mid-drive.
+  const result = parkedEnergy({
+    from: 0,
+    to: 24 * H,
+    drives: [drive(10 * H, 11 * H, GARAGE, GARAGE)],
+    lock: [
+      { ts: -1 * H, value: 'unlocked' },
+      { ts: 10.5 * H, value: 'locked' },
+    ],
+    power: [],
+    battery: [soc(0, 60), soc(10 * H, 59.5), soc(11 * H, 58), soc(24 * H, 57.5)],
+    breakdown: [],
+  })
+  assert.deepEqual(
+    result.buckets.map((b) => [b.lock, b.charging, b.hours, b.packHours]),
+    [
+      ['locked', false, 13, 13],
+      ['unlocked', false, 10, 10],
+    ],
+  )
+})
+
+test('a lock seconds before the recorded drive start counts as parked locked time', () => {
+  // Seen on 2026-12-13: power go, the doors lock 44 s later, and the drive starts 44 s after
+  // that. The recorder starts a drive when the car moves, so those seconds are parked time.
+  const start = 10 * H
+  const result = parkedEnergy({
+    from: 0,
+    to: 24 * H,
+    drives: [drive(start, 11 * H, GARAGE, OFFICE)],
+    lock: [
+      { ts: -1 * H, value: 'unlocked' },
+      { ts: start - 44_000, value: 'locked' },
+    ],
+    power: [
+      { ts: -1 * H, value: 'ready' },
+      { ts: start - 88_000, value: 'go' },
+    ],
+    battery: [],
+    breakdown: [],
+    place: { ...GARAGE, radiusM: 150 },
+  })
+  const locked = result.buckets.find((b) => b.lock === 'locked')
+  assert.equal(locked?.hours, 0.01)
+  assert.deepEqual(locked?.powerHours, { go: 0.01 })
+})
+
 test('time after an unknown marker is unknown, not the last lock state', () => {
   const DAY = 24 * H
   const dec1 = Date.UTC(2026, 11, 1)
