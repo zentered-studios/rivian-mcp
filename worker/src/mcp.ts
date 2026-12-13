@@ -545,7 +545,7 @@ function parkedDrive(r: DriveRow): ParkedDrive {
 
 /** The lock recording line of recorder_status. */
 export function lockRecordingText(r: RecorderStatus['lockRecording']): string {
-  if (r.state === 'on') return 'on'
+  if (r.state === 'on') return r.detail ? `on; ${r.detail}` : 'on'
   if (r.state === 'waiting')
     return `waiting for the first lock value${r.detail ? `; ${r.detail}` : ''}`
   return `off, GPS only until the recorder restarts${r.detail ? `. ${r.detail}` : ''}`

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  classifyStateError,
   DOORS,
   pointFromVehicleState,
   VEHICLE_STATE_LOCK_SUBSCRIPTION,
@@ -81,4 +82,17 @@ test('the lock subscription adds the four door lock fields to the GPS fields', (
     assert.ok(VEHICLE_STATE_LOCK_SUBSCRIPTION.includes(`    ${door} { timeStamp value }\n`))
   }
   assert.equal(DOORS.length, 4)
+})
+
+test('classifyStateError separates missing fields, the subscription limit and the rest', () => {
+  const code = (c: string) => [{ message: 'x', extensions: { code: c } }]
+  assert.equal(classifyStateError(code('GRAPHQL_VALIDATION_FAILED')), 'missing')
+  assert.equal(classifyStateError(code('BAD_USER_INPUT')), 'missing')
+  assert.equal(
+    classifyStateError([{ message: 'SUBSCRIPTION_LIMIT_EXCEEDED', extensions: { code: 'X' } }]),
+    'limit',
+  )
+  assert.equal(classifyStateError(code('INTERNAL_SERVER_ERROR')), 'transient')
+  assert.equal(classifyStateError([{ message: 'no code' }]), 'transient')
+  assert.equal(classifyStateError(undefined), 'transient')
 })

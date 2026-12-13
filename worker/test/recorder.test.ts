@@ -521,14 +521,17 @@ test('the vehicleState subscription asks for the door locks', async () => {
   assert.deepEqual(stateSubscriptions(t.sent), [VEHICLE_STATE_LOCK_SUBSCRIPTION])
 })
 
+const VALIDATION = [
+  {
+    message: 'Cannot query field "doorFrontLeftLocked" on type "VehicleState".',
+    extensions: { code: 'GRAPHQL_VALIDATION_FAILED' },
+  },
+]
+
 test('a rejected lock subscription falls back to GPS only and is not retried', async () => {
   const t = await setup()
   await t.send({ type: 'connection_ack' })
-  await t.send({
-    id: 'state:v',
-    type: 'error',
-    payload: [{ message: 'Cannot query field "doorFrontLeftLocked"' }],
-  })
+  await t.send({ id: 'state:v', type: 'error', payload: VALIDATION })
   assert.deepEqual(stateSubscriptions(t.sent), [
     VEHICLE_STATE_LOCK_SUBSCRIPTION,
     VEHICLE_STATE_SUBSCRIPTION,
@@ -550,13 +553,6 @@ test('a rejected lock subscription falls back to GPS only and is not retried', a
   await openDrive(t, 1_000, 6_000)
   assert.equal(t.internals.states.get('v')?.drive?.id, 'v-6000')
 })
-
-const VALIDATION = [
-  {
-    message: 'Cannot query field "doorFrontLeftLocked" on type "VehicleState".',
-    extensions: { code: 'GRAPHQL_VALIDATION_FAILED' },
-  },
-]
 
 test('a next message with errors on the lock subscription falls back to GPS only', async () => {
   const t = await setup()
@@ -588,6 +584,79 @@ test('lock recording reads as waiting until a lock value arrives, then on', asyn
   assert.equal((await t.recorder.status()).lockRecording.state, 'waiting')
   await t.doors(['locked', null, null, null], 2_000)
   assert.deepEqual((await t.recorder.status()).lockRecording, { state: 'on', detail: null })
+})
+
+const TRANSIENT = [{ message: 'Upstream timeout', extensions: { code: 'INTERNAL_SERVER_ERROR' } }]
+
+test('a transient lock query failure uses GPS only for this connection and retries on the next', async () => {
+  const t = await setup()
+  await t.send({ type: 'connection_ack' })
+  await t.send({ id: 'state:v', type: 'error', payload: TRANSIENT })
+  assert.deepEqual(stateSubscriptions(t.sent), [
+    VEHICLE_STATE_LOCK_SUBSCRIPTION,
+    VEHICLE_STATE_SUBSCRIPTION,
+  ])
+  const status = await t.recorder.status()
+  assert.equal(status.lockRecording.state, 'waiting')
+  assert.match(status.lockRecording.detail ?? '', /1 of 3/)
+  assert.match(status.lastError ?? '', /attempt 1 of 3/)
+  await t.send({ type: 'connection_ack' })
+  assert.deepEqual(stateSubscriptions(t.sent).at(-1), VEHICLE_STATE_LOCK_SUBSCRIPTION)
+  await openDrive(t, 1_000, 6_000)
+  assert.equal(t.internals.states.get('v')?.drive?.id, 'v-6000')
+})
+
+test('three lock query failures in a row stop the retries', async () => {
+  const t = await setup()
+  for (let i = 0; i < 3; i++) {
+    await t.send({ type: 'connection_ack' })
+    await t.send({ id: 'state:v', type: 'next', payload: { errors: TRANSIENT, data: null } })
+  }
+  const status = await t.recorder.status()
+  assert.equal(status.lockRecording.state, 'off')
+  assert.match(status.lockRecording.detail ?? '', /3 lock queries in a row failed/)
+  assert.match(status.lastError ?? '', /3 times in a row/)
+  await t.send({ type: 'connection_ack' })
+  assert.deepEqual(stateSubscriptions(t.sent).at(-1), VEHICLE_STATE_SUBSCRIPTION)
+})
+
+test('a lock value resets the failure count', async () => {
+  const t = await setup()
+  const fail = async () => {
+    await t.send({ type: 'connection_ack' })
+    await t.send({ id: 'state:v', type: 'error', payload: TRANSIENT })
+  }
+  await fail()
+  await fail()
+  await t.send({ type: 'connection_ack' })
+  await t.doors(LOCKED, 1_000)
+  await fail()
+  await fail()
+  await t.send({ type: 'connection_ack' })
+  assert.deepEqual(stateSubscriptions(t.sent).at(-1), VEHICLE_STATE_LOCK_SUBSCRIPTION)
+  const status = await t.recorder.status()
+  assert.equal(status.lockRecording.state, 'on')
+  assert.match(status.lockRecording.detail ?? '', /2 of 3/)
+})
+
+test('SUBSCRIPTION_LIMIT_EXCEEDED is reported and is not a lock rejection', async () => {
+  const t = await setup()
+  await t.send({ type: 'connection_ack' })
+  const limit = [
+    {
+      message: 'Subscription with given values already exists',
+      extensions: { code: 'BAD_REQUEST_ERROR', reason: 'SUBSCRIPTION_LIMIT_EXCEEDED' },
+    },
+  ]
+  await t.send({ id: 'state:v', type: 'error', payload: limit })
+  await t.send({ id: 'state:v', type: 'next', payload: { errors: limit, data: null } })
+  assert.deepEqual(
+    t.sent.filter((m) => m.id === 'state:v').map((m) => m.type),
+    ['subscribe'],
+  )
+  const status = await t.recorder.status()
+  assert.match(status.lastError ?? '', /^Subscription error/)
+  assert.deepEqual(status.lockRecording, { state: 'waiting', detail: null })
 })
 
 test('lock changes are stored once each, with the vehicle timestamp', async () => {

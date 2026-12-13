@@ -84,3 +84,20 @@ export function pointFromVehicleState(data: VehicleStateData | null | undefined)
     bearing: bearing === null ? null : ((bearing % 360) + 360) % 360,
   }
 }
+
+/** Error codes meaning the queried fields do not exist (Apollo validation). */
+const MISSING_FIELD_CODES = ['GRAPHQL_VALIDATION_FAILED', 'BAD_USER_INPUT']
+
+/**
+ * What a vehicleState subscription error says about the lock fields. `missing`: the fields do
+ * not exist. `limit`: SUBSCRIPTION_LIMIT_EXCEEDED, about the subscription, not the fields; the
+ * code or the reason may carry it, so the whole error is searched. `transient`: anything else.
+ */
+export function classifyStateError(errors: unknown): 'missing' | 'limit' | 'transient' {
+  if (JSON.stringify(errors ?? null).includes('SUBSCRIPTION_LIMIT_EXCEEDED')) return 'limit'
+  const list = Array.isArray(errors) ? errors : [errors]
+  const codes = list.map((e) => (e as { extensions?: { code?: unknown } } | null)?.extensions?.code)
+  return codes.some((c) => typeof c === 'string' && MISSING_FIELD_CODES.includes(c))
+    ? 'missing'
+    : 'transient'
+}
