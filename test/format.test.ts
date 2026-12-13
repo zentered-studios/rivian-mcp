@@ -515,3 +515,21 @@ describe('null state values', () => {
     assert.doesNotMatch(out, /null/)
   })
 })
+
+describe('empty results', () => {
+  const formatters = {
+    formatVehicleState,
+    formatUserInfo,
+    formatOTAStatus,
+    formatDriversAndKeys,
+  }
+  for (const [name, fn] of Object.entries(formatters)) {
+    for (const empty of [null, undefined]) {
+      test(`${name}(${empty}) reports that no data came back`, () => {
+        const out = strip((fn as (x: unknown) => string)(empty))
+        assert.match(out, /No .* returned/)
+        assert.match(out, /session may have expired/)
+      })
+    }
+  }
+})

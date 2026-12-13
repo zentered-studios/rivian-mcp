@@ -29,7 +29,11 @@ function isZeroish(val: unknown) {
   return val === 0 || val === '0' || val === '0.0.0' || val === '' || val === 'undefined'
 }
 
-export function formatUserInfo(user: UserInfo) {
+const noData = (what: string) =>
+  c.yellow(`No ${what} returned. Your session may have expired. Sign in again.`)
+
+export function formatUserInfo(user: UserInfo | null | undefined) {
+  if (!user) return noData('account data')
   const lines: (string | null)[] = [
     c.bold(`${user.firstName} ${user.lastName}`) + c.dim(` (${user.email})`),
     '',
@@ -90,7 +94,9 @@ function formatTimeToFull(minutes: StateValue, validity: StateValue) {
   return hours > 0 ? `${hours}h ${mins}m` : `${mins}m`
 }
 
-export function formatVehicleState(state: VehicleState) {
+export function formatVehicleState(input: VehicleState | null | undefined) {
+  if (!input) return noData('vehicle state')
+  const state: VehicleState = input
   const lines: (string | null)[] = []
   const printed = new Set<string>()
 
@@ -556,7 +562,8 @@ function dropEmptySections(lines: (string | null)[]) {
   return lines.filter((l, i) => !(isHeader(l) && (lines[i + 1] === '' || i === lines.length - 1)))
 }
 
-export function formatOTAStatus(ota: OtaStatus) {
+export function formatOTAStatus(ota: OtaStatus | null | undefined) {
+  if (!ota) return noData('software update data')
   const lines: (string | null)[] = []
 
   lines.push(section('Software Update'))
@@ -758,7 +765,8 @@ export function formatChargingSchedule(data: ChargingSchedule | null | undefined
     .trim()
 }
 
-export function formatDriversAndKeys(data: DriversAndKeys) {
+export function formatDriversAndKeys(data: DriversAndKeys | null | undefined) {
+  if (!data) return noData('drivers and keys')
   const lines: (string | null)[] = []
 
   if (data.vin) lines.push(section(`Vehicle ${data.vin}`))
