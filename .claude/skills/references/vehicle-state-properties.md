@@ -258,6 +258,8 @@ Record fields (`FloatValueRecord` / `StringValueRecord`) use `{ value updatedAt 
 
 I have not verified populated values. No session was active during the Oct 2026 probe.
 
+**Live check needed:** record `rangeAddedThisSession` and `timeRemaining` during a session that returns data, next to `distanceToEmpty` and `timeToEndOfCharge` from vehicle state, to confirm their units. Until then `formatChargingSession` prints both with "(unit unconfirmed)".
+
 ## Charging History (`getCompletedSessionSummariesV2`)
 
 The v1 `getCompletedSessionSummaries` still validates but returns `[]` (Oct 2026). Use V2:
@@ -455,7 +457,7 @@ Upstream also lists `closureChargePortDoorNextAction` and `chargingTimeEstimatio
 | `comfort.cabin.cabin_preconditioning_status`             | 0     | empty                                                          | preconditioning off                                                                                               |
 | `comfort.cabin.cabin_temperatures`                       | 10    | 3 f = 24, 4 f = 22                                             | likely driver setpoint and cabin temp (°C)                                                                        |
 | `comfort.cabin.defrost_defog_status`                     | 2     | 1 varint = `4`                                                 | enum; meaning unknown                                                                                             |
-| `energy.high_voltage.battery_state`                      | 22    | 1 nested (18), 3 empty                                         | not decoded                                                                                                       |
+| `energy.high_voltage.battery_state`                      | 22    | 1 nested (18), 3 empty                                         | nested: 1 SoC % (d), 2 pack capacity kWh (d), 3 range km (f); see the note below the table                        |
 | `energy.high_voltage.battery_characteristics`            | 10    | 5 f = 142.235, 6 f = 141.6                                     | 5 matches `batteryCapacity` (kWh)                                                                                 |
 | `energy_edge_compute.graphs.charging_graph_global`       | 574   | 23 × nested field 1                                            | last charge curve samples; not decoded                                                                            |
 | `energy_edge_compute.graphs.charge_session_breakdown`    | 25    | 1 f = 0.9, 2 f = 0.7, 5 f = 0.2, 6 = 43, 8 = 2, 12 = 1, 13 = 1 | 1 matches the last session's `totalEnergy` (0.9 kWh)                                                              |
@@ -469,6 +471,8 @@ Upstream also lists `closureChargePortDoorNextAction` and `chargingTimeEstimatio
 | `charging.session.remote_command`                        | 2     | 1 = 1                                                          | state of the last remote charge command; subscribing sends nothing                                                |
 | `charging.schedule.time_window`                          | 0     | empty                                                          |                                                                                                                   |
 | `vehicle.network.state`                                  | 77    | 1 = 2, 2 × 4 nested, 3 = 2, 4 bytes, 5 bytes                   | not decoded                                                                                                       |
+
+**`energy.high_voltage.battery_state` field 2 is pack capacity, not stored energy.** It reads about 139 kWh at any charge level in recorded data. The recorder stores it in `charge_samples.data` under the key `packEnergyKwh`; the key stays for existing rows, and code reads it as `packCapacityKwh`. `stats.ts` multiplies an SoC change by it to get energy.
 
 ### `chargingSession` and `vehicleDepartureSchedules`
 

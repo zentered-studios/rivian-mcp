@@ -21,10 +21,11 @@ export async function batterySamples(
   return results.flatMap(parseBattery)
 }
 
+// Stored rows name the pack capacity packEnergyKwh. The key stays so existing rows keep working.
 export function parseBattery(r: { ts: number; data: string }): BatterySample[] {
   const data = JSON.parse(r.data) as { socPct?: number; packEnergyKwh?: number }
   if (data.socPct === undefined) return []
-  return [{ ts: r.ts, socPct: data.socPct, packEnergyKwh: data.packEnergyKwh ?? null }]
+  return [{ ts: r.ts, socPct: data.socPct, packCapacityKwh: data.packEnergyKwh ?? null }]
 }
 
 /**

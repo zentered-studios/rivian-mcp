@@ -56,7 +56,8 @@ export function elevation(alts: readonly (number | null)[]): Elevation | null {
 export interface BatterySample {
   ts: number
   socPct: number
-  packEnergyKwh: number | null
+  /** Usable pack capacity in kWh, not stored energy. Stored as `packEnergyKwh` in D1. */
+  packCapacityKwh: number | null
 }
 
 export interface DriveEnergy {
@@ -79,7 +80,7 @@ export function driveEnergy(
   const start = startSample(samples, startedAt)
   if (!start || start.ts > endedAt) return null
   const end = lastAtOrBefore(samples, endedAt + SOC_LOOKAHEAD_MS)
-  const pack = end?.packEnergyKwh ?? start.packEnergyKwh
+  const pack = end?.packCapacityKwh ?? start.packCapacityKwh
   if (!end || end.ts <= start.ts || endedAt - end.ts > SOC_LOOKBACK_MS || pack === null) return null
   return {
     socStartPct: start.socPct,
@@ -115,7 +116,7 @@ export function chargeSessions(samples: readonly BatterySample[]): ChargeSession
     while (run.length > 1 && run[run.length - 2].socPct === run[run.length - 1].socPct) run.pop()
     const first = run[0]
     const last = run[run.length - 1]
-    const pack = last?.packEnergyKwh ?? first?.packEnergyKwh ?? null
+    const pack = last?.packCapacityKwh ?? first?.packCapacityKwh ?? null
     if (first && last && pack !== null && last.socPct - first.socPct >= SESSION_MIN_SOC_PCT) {
       sessions.push({
         startedAt: first.ts,

@@ -101,7 +101,7 @@ Queries `getCompletedSessionSummariesV2(vehicleId: String!, pageSize: Int, searc
 
 ### `getAllChargingHistory(session)`
 
-Fetches charging history for every vehicle on the account and merges sessions newest first. If any vehicle history is unavailable, returns `null` rather than silently presenting a partial list.
+Fetches charging history for every vehicle on the account and merges sessions newest first. Returns `{ sessions, failed }`: a vehicle whose history throws is listed in `failed` with its error, and `formatChargingHistory` marks the list as partial. It throws when every vehicle fails and returns `null` when a history comes back `null` (expired session).
 
 ### `getChargingSchedule(session, vehicleId)`
 

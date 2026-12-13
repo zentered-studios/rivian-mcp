@@ -6,6 +6,7 @@ import { z } from 'zod'
 import * as rivian from './rivian-api.ts'
 import { loadSession, saveSession } from './session.ts'
 import { errorText, registerQueryTools, text } from './tools.ts'
+import { packageVersion } from './version.ts'
 
 const session = rivian.emptySession()
 
@@ -35,7 +36,7 @@ async function resolveVehicleId() {
 function createServer() {
   const server = new McpServer({
     name: 'rivian',
-    version: '1.0.0',
+    version: packageVersion(),
   })
 
   // ── Auth tools ──────────────────────────────────────────────────────

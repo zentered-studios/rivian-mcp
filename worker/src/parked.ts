@@ -238,7 +238,7 @@ export function parkedEnergy(input: ParkedInput): ParkedEnergy {
   for (let i = 1; i < battery.length; i++) {
     const a = battery[i - 1]
     const b = battery[i]
-    const pack = b.packEnergyKwh ?? a.packEnergyKwh
+    const pack = b.packCapacityKwh ?? a.packCapacityKwh
     if (pack === null || b.ts <= a.ts) continue
     const covered = overlaps(chosen, a.ts, b.ts)
     const key = covered.length > 0 ? bucketKey(covered[0].segment) : null

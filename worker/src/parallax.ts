@@ -121,7 +121,9 @@ function defined(data: Record<string, number | undefined>): ChargingData {
  * - status: 1 plug connection, 2 display status, 3 EVSE type (enums, meanings unknown)
  * - time estimation: 2 seconds to end of charge (live on a 2025 R1S, 2026-10-10);
  *   upstream reads 1, kept as a fallback
- * - battery state: nested message 1 with 1 SoC % and 2 pack kWh (doubles), 3 range km (float)
+ * - battery state: nested message 1 with 1 SoC % and 2 pack capacity kWh (doubles), 3 range km
+ *   (float). Field 2 is capacity, not stored energy: it reads about 139 kWh at any SoC in
+ *   recorded data. The output key stays packEnergyKwh because stored D1 rows use it.
  * - charge session breakdown: 1 total kWh and 9 power kW (floats), 13 charging state enum;
  *   10 is an integer power that upstream uses when 9 is missing
  */
@@ -143,11 +145,12 @@ export function decodeCharging(rvm: string, payload: string): ChargingData | nul
     if (!(nested instanceof Uint8Array)) return {}
     const inner = readFields(nested)
     const soc = numberField(inner, 1, 1)
-    const pack = numberField(inner, 2, 1)
+    const capacity = numberField(inner, 2, 1)
     const range = numberField(inner, 3, 5)
     return defined({
       socPct: soc === undefined ? undefined : round(soc, 2),
-      packEnergyKwh: pack === undefined ? undefined : round(pack, 2),
+      // Capacity under its stored key; see the doc comment above
+      packEnergyKwh: capacity === undefined ? undefined : round(capacity, 2),
       rangeKm: range === undefined ? undefined : round(range, 1),
     })
   }

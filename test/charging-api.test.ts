@@ -165,16 +165,65 @@ test('getAllChargingHistory merges every vehicle newest first', async () => {
       },
     },
   )
-  const sessions = await getAllChargingHistory(session)
-  assert.ok(sessions)
+  const history = await getAllChargingHistory(session)
+  assert.ok(history)
   assert.deepEqual(
     requests.slice(1).map((r) => r.variables.vehicleId),
     ['v1', 'v2'],
   )
   assert.deepEqual(
-    sessions.map((s) => s.transactionId),
+    history.sessions.map((s) => s.transactionId),
     ['new', 'old'],
   )
+  assert.deepEqual(history.failed, [])
+})
+
+test('getAllChargingHistory keeps the sessions that loaded when one vehicle fails', async () => {
+  responses.push(
+    {
+      currentUser: {
+        vehicles: [
+          { id: 'v1', name: 'Truck', vehicle: { model: 'R1T' } },
+          { id: 'v2', name: null, vehicle: { model: 'R1S' } },
+        ],
+      },
+    },
+    {
+      getCompletedSessionSummariesV2: {
+        items: [item('kept')],
+        pageInfo: { nextCursor: null, hasNextPage: true },
+      },
+    },
+    {
+      getCompletedSessionSummariesV2: {
+        items: [item('ok', { vehicleId: 'v2' })],
+        pageInfo: { nextCursor: null, hasNextPage: false },
+      },
+    },
+  )
+  const history = await getAllChargingHistory(session)
+  assert.ok(history)
+  assert.deepEqual(
+    history.sessions.map((s) => s.transactionId),
+    ['ok'],
+  )
+  assert.equal(history.failed.length, 1)
+  assert.equal(history.failed[0].vehicleId, 'v1')
+  assert.equal(history.failed[0].name, 'Truck')
+  assert.match(history.failed[0].error, /missing a continuation cursor/)
+})
+
+test('getAllChargingHistory throws when every vehicle fails', async () => {
+  responses.push(
+    { currentUser: { vehicles: [{ id: 'v1', name: null, vehicle: { model: 'R1T' } }] } },
+    {
+      getCompletedSessionSummariesV2: {
+        items: [],
+        pageInfo: { nextCursor: null, hasNextPage: true },
+      },
+    },
+  )
+  await assert.rejects(getAllChargingHistory(session), /missing a continuation cursor/)
 })
 
 test('getAllChargingHistory returns null when currentUser is null', async () => {
