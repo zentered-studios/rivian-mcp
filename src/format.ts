@@ -8,7 +8,17 @@ import type {
   UserInfo,
   VehicleState,
 } from './rivian-api.ts'
-import { bar, c, closureStatus, kv, section, table, tireDiagram, vehicleDiagram } from './ui.ts'
+import {
+  bar,
+  c,
+  closureStatus,
+  kv,
+  lockSummary,
+  section,
+  table,
+  tireDiagram,
+  vehicleDiagram,
+} from './ui.ts'
 
 function fmt(n: unknown) {
   return Number(n).toLocaleString('en-US', { maximumFractionDigits: 0 })
@@ -18,7 +28,16 @@ function isZeroish(val: unknown) {
   return val === 0 || val === '0' || val === '0.0.0' || val === '' || val === 'undefined'
 }
 
-export function formatUserInfo(user: UserInfo) {
+const noData = (what: string) =>
+  c.yellow(`No ${what} returned. Your session may have expired. Sign in again.`)
+
+// The API reports version 0.0.0 when no update is waiting
+function hasUpdate(details: { version: string } | null | undefined) {
+  return !!details && !isZeroish(details.version)
+}
+
+export function formatUserInfo(user: UserInfo | null | undefined) {
+  if (!user) return noData('account data')
   const lines: (string | null)[] = [
     c.bold(`${user.firstName} ${user.lastName}`) + c.dim(` (${user.email})`),
     '',
@@ -52,14 +71,19 @@ export function formatUserInfo(user: UserInfo) {
 
     // API returns a Boolean
     if (car.otaEarlyAccessStatus === true) lines.push(kv('OTA early access', c.green('Yes')))
-    if (car.currentOTAUpdateDetails) {
-      lines.push(kv('Software', `v${car.currentOTAUpdateDetails.version}`))
-    }
-    if (car.availableOTAUpdateDetails) {
-      lines.push(kv('Update available', c.yellow(`v${car.availableOTAUpdateDetails.version}`)))
-      lines.push(kv('Release notes', car.availableOTAUpdateDetails.url))
-    } else {
+    const available = hasUpdate(car.availableOTAUpdateDetails)
+      ? car.availableOTAUpdateDetails
+      : null
+    const current = car.currentOTAUpdateDetails
+    if (current) {
+      const note = available ? '' : ` ${c.green('(up to date)')}`
+      lines.push(kv('Software', `v${current.version}${note}`))
+    } else if (!available) {
       lines.push(kv('Software', c.green('Up to date')))
+    }
+    if (available) {
+      lines.push(kv('Update available', c.yellow(`v${available.version}`)))
+      lines.push(kv('Release notes', available.url))
     }
     lines.push('')
   }
@@ -79,7 +103,9 @@ function formatTimeToFull(minutes: StateValue, validity: StateValue) {
   return hours > 0 ? `${hours}h ${mins}m` : `${mins}m`
 }
 
-export function formatVehicleState(state: VehicleState) {
+export function formatVehicleState(input: VehicleState | null | undefined) {
+  if (!input) return noData('vehicle state')
+  const state: VehicleState = input
   const lines: (string | null)[] = []
   const printed = new Set<string>()
 
@@ -100,6 +126,8 @@ export function formatVehicleState(state: VehicleState) {
   // Battery & Range
   if ('batteryLevel' in state || 'distanceToEmpty' in state) {
     lines.push(section('Battery & Range'))
+    printed.add('batteryLevel')
+    printed.add('distanceToEmpty')
     const level = num('batteryLevel')
     const limit = v('batteryLimit')
     if (level !== null) {
@@ -189,6 +217,7 @@ export function formatVehicleState(state: VehicleState) {
   if (hasDoors) {
     lines.push(section('Doors'))
     lines.push(vehicleDiagram(doorData))
+    lines.push(`  ${lockSummary(doorData)}`)
     lines.push('')
   }
 
@@ -361,7 +390,8 @@ export function formatVehicleState(state: VehicleState) {
       const yr = v('otaAvailableVersionYear')
       const wk = v('otaAvailableVersionWeek')
       const num = v('otaAvailableVersionNumber')
-      if (yr && !isZeroish(yr)) lines.push(kv('Available build', c.dim(`${yr}.${wk}.${num ?? 0}`)))
+      if (yr && !isZeroish(yr) && wk !== null)
+        lines.push(kv('Available build', c.dim(`${yr}.${wk}.${num ?? 0}`)))
     }
 
     const otaStatus = str('otaStatus')
@@ -519,8 +549,8 @@ export function formatVehicleState(state: VehicleState) {
   const remaining: (string | null)[] = []
   for (const [key, entry] of Object.entries(state)) {
     if (printed.has(key)) continue
-    const value = entry?.value ?? entry
-    if (value !== null && value !== undefined) {
+    const value = entry && typeof entry === 'object' ? entry.value : entry
+    if (value !== null && value !== undefined && typeof value !== 'object') {
       remaining.push(kv(key, value))
     }
   }
@@ -529,13 +559,24 @@ export function formatVehicleState(state: VehicleState) {
     lines.push(...remaining)
   }
 
-  return lines
+  const out = dropEmptySections(lines)
     .filter((l) => l !== null)
     .join('\n')
     .trim()
+  return out || c.yellow('The vehicle returned no readings. It may be asleep or offline.')
 }
 
-export function formatOTAStatus(ota: OtaStatus) {
+/** SGR color codes, as chalk writes them. Local, so the Worker bundle needs no node:util. */
+const ANSI_COLOR = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g')
+
+// A header followed by a blank line or the end has no rows
+function dropEmptySections(lines: (string | null)[]) {
+  const isHeader = (l: string | null) => l !== null && /^\S.* ━+$/.test(l.replace(ANSI_COLOR, ''))
+  return lines.filter((l, i) => !(isHeader(l) && (lines[i + 1] === '' || i === lines.length - 1)))
+}
+
+export function formatOTAStatus(ota: OtaStatus | null | undefined) {
+  if (!ota) return noData('software update data')
   const lines: (string | null)[] = []
 
   lines.push(section('Software Update'))
@@ -553,11 +594,10 @@ export function formatOTAStatus(ota: OtaStatus) {
     lines.push(kv('Status', statusColor(otaStatus)))
   }
 
-  if (ota.availableOTAUpdateDetails) {
-    lines.push(kv('Update available', c.yellow(`v${ota.availableOTAUpdateDetails.version}`)))
-    if (ota.availableOTAUpdateDetails.url) {
-      lines.push(kv('Release notes', ota.availableOTAUpdateDetails.url))
-    }
+  if (hasUpdate(ota.availableOTAUpdateDetails)) {
+    const available = ota.availableOTAUpdateDetails
+    lines.push(kv('Update available', c.yellow(`v${available?.version}`)))
+    if (available?.url) lines.push(kv('Release notes', available.url))
   } else if (otaStatus && otaStatus.toLowerCase() !== 'idle') {
     lines.push('')
     lines.push(`  ${c.yellow('⏳')} Flagged for update. Details pending.`)
@@ -567,6 +607,21 @@ export function formatOTAStatus(ota: OtaStatus) {
   }
 
   return lines.filter((l) => l !== null).join('\n')
+}
+
+// A symbol such as $ prints as is, USD as $, any other code with a trailing space
+function currencyPrefix(code: string | null | undefined, fallback = '$') {
+  if (!code) return fallback
+  if (code === 'USD') return '$'
+  return /^[A-Za-z]+$/.test(code) ? `${code} ` : code
+}
+
+// Entry with its value rounded to the given decimals, or the entry itself when not numeric
+function rounded(entry: { value: unknown } | null | undefined, digits: number) {
+  const value = entry?.value
+  if (typeof value !== 'number') return entry
+  const factor = 10 ** digits
+  return { value: Math.round(value * factor) / factor }
 }
 
 export function formatChargingSession(
@@ -584,20 +639,23 @@ export function formatChargingSession(
 
   const soc = data.soc?.value
   if (soc !== undefined && soc !== null) {
-    lines.push(`  ${bar(soc)}  ${c.bold(`${soc}%`)}`)
+    const rounded = Math.round(soc)
+    lines.push(`  ${bar(rounded)}  ${c.bold(`${rounded}%`)}`)
   }
-  add('Power', data.power, ' kW')
-  add('Range added', data.rangeAddedThisSession, ' miles')
-  add('Energy charged', data.totalChargedEnergy, ' kWh')
-  add('Current', data.current, ' A')
+  add('Power', rounded(data.power, 1), ' kW')
+  add('Range added', rounded(data.rangeAddedThisSession, 1), ' miles')
+  add('Energy charged', rounded(data.totalChargedEnergy, 1), ' kWh')
+  add('Current', rounded(data.current, 1), ' A')
   if (data.timeElapsed) lines.push(kv('Time elapsed', data.timeElapsed))
-  add('Time remaining', data.timeRemaining, ' min')
+  add('Time remaining', rounded(data.timeRemaining, 0), ' min')
 
   if (data.isRivianCharger) lines.push(kv('Network', c.green('Rivian Adventure Network')))
   if (data.isFreeSession) {
     lines.push(kv('Cost', c.green('Free')))
   } else if (data.currentPrice) {
-    lines.push(kv('Cost so far', `${data.currentCurrency || '$'}${data.currentPrice}`))
+    const amount = Number(data.currentPrice)
+    const price = Number.isFinite(amount) ? amount.toFixed(2) : String(data.currentPrice)
+    lines.push(kv('Cost so far', `${currencyPrefix(data.currentCurrency)}${price}`))
   }
 
   add('Ready by', data.timeReady)
@@ -671,8 +729,7 @@ export function formatChargingHistory(sessions: HistoryRow[] | null | undefined,
 
     let cost = '-'
     if (s.paidTotal != null && s.paidTotal > 0) {
-      const currency = s.currencyCode === 'USD' ? '$' : `${s.currencyCode} `
-      cost = `${currency}${s.paidTotal.toFixed(2)}`
+      cost = `${currencyPrefix(s.currencyCode, '')}${s.paidTotal.toFixed(2)}`
     } else if (s.paidTotal === 0) {
       cost = c.green('Free')
     }
@@ -702,6 +759,13 @@ export function formatChargingHistory(sessions: HistoryRow[] | null | undefined,
     .trim()
 }
 
+function formatMinutes(total: number) {
+  const hours = Math.floor(total / 60)
+  const mins = Math.round(total % 60)
+  if (!hours) return `${mins}m`
+  return mins ? `${hours}h ${mins}m` : `${hours}h`
+}
+
 export function formatChargingSchedule(data: ChargingSchedule | null | undefined) {
   const schedules = data?.chargingSchedules
   if (!schedules?.length) return c.dim('No charging schedules configured.')
@@ -723,7 +787,7 @@ export function formatChargingSchedule(data: ChargingSchedule | null | undefined
 
     const enabled = s.enabled ? c.green('●') : c.red('●')
     lines.push(
-      `  ${enabled} ${c.bold(`${fmt(startHour, startMin)} – ${fmt(endHour, endMin)}`)} ${c.dim(`(${s.duration / 60}h)`)}`,
+      `  ${enabled} ${c.bold(`${fmt(startHour, startMin)} – ${fmt(endHour, endMin)}`)} ${c.dim(`(${formatMinutes(s.duration)})`)}`,
     )
     lines.push(kv('Amperage', s.amperage, 'A'))
     if (s.weekDays?.length) lines.push(kv('Days', s.weekDays.join(', ')))
@@ -737,7 +801,17 @@ export function formatChargingSchedule(data: ChargingSchedule | null | undefined
     .trim()
 }
 
-export function formatDriversAndKeys(data: DriversAndKeys) {
+type InvitedUser = NonNullable<DriversAndKeys['invitedUsers']>[number]
+
+// The query selects roles and devices only on ProvisionedUser, so they tell the two apart
+function isProvisioned(user: InvitedUser) {
+  const typename = (user as { __typename?: string }).__typename
+  if (typename) return typename === 'ProvisionedUser'
+  return user.roles !== undefined || user.devices !== undefined
+}
+
+export function formatDriversAndKeys(data: DriversAndKeys | null | undefined) {
+  if (!data) return noData('drivers and keys')
   const lines: (string | null)[] = []
 
   if (data.vin) lines.push(section(`Vehicle ${data.vin}`))
@@ -750,8 +824,10 @@ export function formatDriversAndKeys(data: DriversAndKeys) {
 
   lines.push('')
   for (const user of data.invitedUsers) {
-    if (user.firstName) {
-      lines.push(`  ${c.bold(`${user.firstName} ${user.lastName}`)} ${c.dim(`(${user.email})`)}`)
+    if (isProvisioned(user)) {
+      const name = [user.firstName, user.lastName].filter(Boolean).join(' ')
+      const email = c.dim(`(${user.email})`)
+      lines.push(`  ${name ? `${c.bold(name)} ${email}` : `${c.bold(user.email)}`}`)
       if (user.roles?.length) lines.push(kv('Roles', user.roles.join(', ')))
 
       if (user.devices?.length) {
@@ -763,7 +839,8 @@ export function formatDriversAndKeys(data: DriversAndKeys) {
         }
       }
     } else {
-      lines.push(`  ${c.dim('○')} ${user.email} ${c.dim(`(invited, ${user.status})`)}`)
+      const note = user.status ? `invited, ${user.status}` : 'invited'
+      lines.push(`  ${c.dim('○')} ${user.email} ${c.dim(`(${note})`)}`)
     }
     lines.push('')
   }

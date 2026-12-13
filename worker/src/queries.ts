@@ -31,3 +31,38 @@ export const DAILY_CAPACITY_SQL = `SELECT vehicle_id, MAX(ts) AS ts, json_extrac
 FROM charge_samples
 WHERE rvm = ?1 AND ts >= ?2 AND json_extract(data, '$.packEnergyKwh') IS NOT NULL
 GROUP BY vehicle_id, ts / CAST(?3 AS INTEGER) ORDER BY vehicle_id, ts`
+
+/** Binds: vehicle, from, to. State events in the range plus the latest of each kind before it. */
+export const STATE_EVENTS_SQL = `SELECT kind, ts, value FROM state_events
+WHERE vehicle_id = ?1 AND ts BETWEEN ?2 AND ?3
+UNION ALL
+SELECT kind, MAX(ts) AS ts, value FROM state_events
+WHERE vehicle_id = ?1 AND ts < ?2 GROUP BY kind
+ORDER BY ts`
+
+/**
+ * Binds: vehicle, from, to, min drive meters. Drives that overlap the range, plus the last one
+ * that ended before it and the first one that starts after it. Those two give the first
+ * parked place and the odometer on both sides of the edge stretches.
+ */
+export const PARKED_DRIVES_SQL = `SELECT started_at, ended_at, start_lat, start_lon, end_lat, end_lon, distance_m,
+  start_odometer_km, end_odometer_km
+FROM drives
+WHERE vehicle_id = ?1 AND distance_m >= ?4 AND started_at < ?3 AND (ended_at IS NULL OR ended_at > ?2)
+UNION ALL
+SELECT * FROM (SELECT started_at, ended_at, start_lat, start_lon, end_lat, end_lon, distance_m,
+    start_odometer_km, end_odometer_km
+  FROM drives WHERE vehicle_id = ?1 AND distance_m >= ?4 AND ended_at <= ?2
+  ORDER BY ended_at DESC LIMIT 1)
+UNION ALL
+SELECT * FROM (SELECT started_at, ended_at, start_lat, start_lon, end_lat, end_lon, distance_m,
+    start_odometer_km, end_odometer_km
+  FROM drives WHERE vehicle_id = ?1 AND distance_m >= ?4 AND started_at >= ?3
+  ORDER BY started_at LIMIT 1)
+ORDER BY started_at`
+
+/** Binds: vehicle, rvm, from, to. Charge breakdown counter and power, oldest first. */
+export const BREAKDOWN_SQL = `SELECT ts, json_extract(data, '$.totalKwh') AS total_kwh,
+  json_extract(data, '$.powerKw') AS power_kw
+FROM charge_samples WHERE vehicle_id = ?1 AND rvm = ?2 AND ts BETWEEN ?3 AND ?4
+ORDER BY ts`

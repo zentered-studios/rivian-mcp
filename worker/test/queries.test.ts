@@ -4,9 +4,12 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import {
+  BREAKDOWN_SQL,
   DAILY_CAPACITY_SQL,
   DRIVE_WINDOW_SAMPLES_SQL,
+  PARKED_DRIVES_SQL,
   RANGE_POINTS_SQL,
+  STATE_EVENTS_SQL,
   STATS_POINTS_SQL,
 } from '../src/queries.ts'
 
@@ -132,5 +135,63 @@ test('range points keep one point per bucket for drives in the range, short ones
       ['d1', 15_000, 15_000],
       ['d2', 50_000, 7],
     ],
+  )
+})
+
+test('state events add the latest event of each kind before the range', () => {
+  const d = db()
+  const ins = d.prepare(
+    'INSERT INTO state_events (vehicle_id, kind, ts, value) VALUES (?, ?, ?, ?)',
+  )
+  ins.run('v1', 'lock', 100, 'unlocked')
+  ins.run('v1', 'lock', 200, 'locked')
+  ins.run('v1', 'power', 150, 'sleep')
+  ins.run('v1', 'lock', 1000, 'unlocked')
+  ins.run('v1', 'power', 5000, 'ready')
+  ins.run('v2', 'lock', 300, 'unlocked')
+  const rows = d.prepare(STATE_EVENTS_SQL).all('v1', 500, 2000)
+  assert.deepEqual(
+    rows.map((r) => [r.kind, r.ts, r.value]),
+    [
+      ['power', 150, 'sleep'],
+      ['lock', 200, 'locked'],
+      ['lock', 1000, 'unlocked'],
+    ],
+  )
+})
+
+test('parked drives cover the range plus the nearest real drive on each side', () => {
+  const d = db()
+  const hour = 3_600_000
+  drive(d, 'old', 1 * hour, 2 * hour)
+  drive(d, 'before', 3 * hour, 4 * hour)
+  drive(d, 'drift', 4.5 * hour, 4.6 * hour)
+  d.prepare('UPDATE drives SET distance_m = 20 WHERE id = ?').run('drift')
+  drive(d, 'across', 9 * hour, 11 * hour)
+  drive(d, 'inside', 12 * hour, 13 * hour)
+  drive(d, 'open', 14 * hour, null)
+  drive(d, 'after', 30 * hour, 31 * hour)
+  const rows = d.prepare(PARKED_DRIVES_SQL).all('v1', 10 * hour, 20 * hour, 200)
+  assert.deepEqual(
+    rows.map((r) => r.started_at),
+    [3 * hour, 9 * hour, 12 * hour, 14 * hour, 30 * hour],
+  )
+  assert.deepEqual(Object.keys(rows[0]).slice(-2), ['start_odometer_km', 'end_odometer_km'])
+})
+
+test('breakdown rows carry the counter and power from the JSON', () => {
+  const d = db()
+  d.prepare('INSERT INTO charge_samples VALUES (?, ?, ?, ?, ?)').run(
+    'v1',
+    1000,
+    'breakdown',
+    JSON.stringify({ totalKwh: 19.9, powerKw: 1.4, chargingState: 3 }),
+    '',
+  )
+  sample(d, 1500, { socPct: 50 })
+  const rows = d.prepare(BREAKDOWN_SQL).all('v1', 'breakdown', 0, 2000)
+  assert.deepEqual(
+    rows.map((r) => [r.ts, r.total_kwh, r.power_kw]),
+    [[1000, 19.9, 1.4]],
   )
 })

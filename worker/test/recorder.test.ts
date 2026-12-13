@@ -4,6 +4,10 @@ import { join } from 'node:path'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { afterEach, mock, test } from 'node:test'
 import { emptySession, type Session } from '../../src/rivian-api.ts'
+import {
+  VEHICLE_STATE_LOCK_SUBSCRIPTION,
+  VEHICLE_STATE_SUBSCRIPTION,
+} from '../src/vehicle-state.ts'
 import './support/cloudflare-stub.ts'
 
 // The Recorder extends a class from `cloudflare:workers`, which the stub provides.
@@ -103,7 +107,8 @@ async function setup(email: string | null = 'owner@example.com') {
   const env = { DB: db, RIVIAN_EMAIL: email ?? undefined }
   const recorder = new Recorder(ctx as never, env as never)
   const internals = recorder as unknown as Internals
-  const socket = { send() {}, close() {} }
+  const sent: { id?: string; type: string; payload?: { query?: string } }[] = []
+  const socket = { send: (m: string) => void sent.push(JSON.parse(m)), close() {} }
   const send = (message: object) => {
     internals.ws = socket
     return internals.onMessage(socket, [VEHICLE], JSON.stringify(message))
@@ -133,7 +138,60 @@ async function setup(email: string | null = 'owner@example.com') {
         data: { parallaxMessages: { payload, timestamp: ts, rvm: 'vehicle.power.state' } },
       },
     })
-  return { recorder, internals, sqlite, hooks, storage, gps, power }
+  /** One vehicleState update with door lock fields; null leaves a door out, as Rivian does. */
+  const doors = (values: (string | null)[], ts: number, extra: object = {}) =>
+    send({
+      id: 'state:v',
+      type: 'next',
+      payload: {
+        data: {
+          vehicleState: {
+            gnssLocation: null,
+            ...Object.fromEntries(
+              DOOR_FIELDS.map((d, i) => [
+                d,
+                values[i] === null
+                  ? null
+                  : { timeStamp: new Date(ts).toISOString(), value: values[i] },
+              ]),
+            ),
+            ...extra,
+          },
+        },
+      },
+    })
+  const events = () => storedEvents(sqlite)
+  return {
+    recorder,
+    internals,
+    sqlite,
+    hooks,
+    storage,
+    gps,
+    power,
+    doors,
+    events,
+    sent,
+    send,
+    ctx,
+    env,
+  }
+}
+
+const DOOR_FIELDS = [
+  'doorFrontLeftLocked',
+  'doorFrontRightLocked',
+  'doorRearLeftLocked',
+  'doorRearRightLocked',
+]
+const LOCKED = ['locked', 'locked', 'locked', 'locked']
+
+/** Stored state events as [kind, ts, value], lock rows first. */
+function storedEvents(sqlite: DatabaseSync) {
+  return sqlite
+    .prepare('SELECT kind, ts, value FROM state_events ORDER BY kind, ts')
+    .all()
+    .map((r) => [r.kind, r.ts, r.value])
 }
 
 /** Parked at lat 0, then 0.001 degree (~111 m) north: opens drive `v-<startTs>`. */
@@ -452,4 +510,369 @@ test('messages queued from a replaced socket do not affect the current connectio
     }),
   )
   assert.equal((await t.recorder.status()).lastError, null)
+})
+
+const stateSubscriptions = (sent: { id?: string; type: string; payload?: { query?: string } }[]) =>
+  sent.filter((m) => m.type === 'subscribe' && m.id === 'state:v').map((m) => m.payload?.query)
+
+test('the vehicleState subscription asks for the door locks', async () => {
+  const t = await setup()
+  await t.send({ type: 'connection_ack' })
+  assert.deepEqual(stateSubscriptions(t.sent), [VEHICLE_STATE_LOCK_SUBSCRIPTION])
+})
+
+const VALIDATION = [
+  {
+    message: 'Cannot query field "doorFrontLeftLocked" on type "VehicleState".',
+    extensions: { code: 'GRAPHQL_VALIDATION_FAILED' },
+  },
+]
+
+test('a rejected lock subscription falls back to GPS only and is not retried', async () => {
+  const t = await setup()
+  await t.send({ type: 'connection_ack' })
+  await t.send({ id: 'state:v', type: 'error', payload: VALIDATION })
+  assert.deepEqual(stateSubscriptions(t.sent), [
+    VEHICLE_STATE_LOCK_SUBSCRIPTION,
+    VEHICLE_STATE_SUBSCRIPTION,
+  ])
+  const status = await t.recorder.status()
+  assert.match(status.lastError ?? '', /Lock fields rejected, recording GPS only/)
+  assert.equal(status.lockRecording.state, 'off')
+
+  // An error on the GPS-only subscription is only reported.
+  await t.send({ id: 'state:v', type: 'error', payload: [{ message: 'other' }] })
+  assert.equal(stateSubscriptions(t.sent).length, 2)
+  assert.match((await t.recorder.status()).lastError ?? '', /^Subscription error/)
+
+  // The next connection (Rivian closes every ~3 minutes) stays on GPS only.
+  await t.send({ type: 'connection_ack' })
+  assert.deepEqual(stateSubscriptions(t.sent).at(-1), VEHICLE_STATE_SUBSCRIPTION)
+
+  // GPS still records drives.
+  await openDrive(t, 1_000, 6_000)
+  assert.equal(t.internals.states.get('v')?.drive?.id, 'v-6000')
+})
+
+test('a next message with errors on the lock subscription falls back to GPS only', async () => {
+  const t = await setup()
+  await t.send({ type: 'connection_ack' })
+  await t.send({ id: 'state:v', type: 'next', payload: { errors: VALIDATION, data: null } })
+  // The operation stays open after execution errors, so it is completed before the retry.
+  assert.deepEqual(
+    t.sent.filter((m) => m.id === 'state:v').map((m) => m.type),
+    ['subscribe', 'complete', 'subscribe'],
+  )
+  assert.deepEqual(stateSubscriptions(t.sent), [
+    VEHICLE_STATE_LOCK_SUBSCRIPTION,
+    VEHICLE_STATE_SUBSCRIPTION,
+  ])
+  const status = await t.recorder.status()
+  assert.equal(status.lockRecording.state, 'off')
+  assert.match(status.lockRecording.detail ?? '', /GRAPHQL_VALIDATION_FAILED/)
+  assert.match(status.lastError ?? '', /Lock fields rejected/)
+  await openDrive(t, 1_000, 6_000)
+  assert.equal(t.internals.states.get('v')?.drive?.id, 'v-6000')
+})
+
+test('lock recording reads as waiting until a lock value arrives, then on', async () => {
+  const t = await setup()
+  await t.send({ type: 'connection_ack' })
+  assert.equal((await t.recorder.status()).lockRecording.state, 'waiting')
+  // An update without door values does not count.
+  await t.doors([null, null, null, null], 1_000)
+  assert.equal((await t.recorder.status()).lockRecording.state, 'waiting')
+  await t.doors(['locked', null, null, null], 2_000)
+  assert.deepEqual((await t.recorder.status()).lockRecording, { state: 'on', detail: null })
+})
+
+const TRANSIENT = [{ message: 'Upstream timeout', extensions: { code: 'INTERNAL_SERVER_ERROR' } }]
+
+test('a transient lock query failure uses GPS only for this connection and retries on the next', async () => {
+  const t = await setup()
+  await t.send({ type: 'connection_ack' })
+  await t.send({ id: 'state:v', type: 'error', payload: TRANSIENT })
+  assert.deepEqual(stateSubscriptions(t.sent), [
+    VEHICLE_STATE_LOCK_SUBSCRIPTION,
+    VEHICLE_STATE_SUBSCRIPTION,
+  ])
+  const status = await t.recorder.status()
+  assert.equal(status.lockRecording.state, 'waiting')
+  assert.match(status.lockRecording.detail ?? '', /1 of 3/)
+  assert.match(status.lastError ?? '', /attempt 1 of 3/)
+  await t.send({ type: 'connection_ack' })
+  assert.deepEqual(stateSubscriptions(t.sent).at(-1), VEHICLE_STATE_LOCK_SUBSCRIPTION)
+  await openDrive(t, 1_000, 6_000)
+  assert.equal(t.internals.states.get('v')?.drive?.id, 'v-6000')
+})
+
+test('three lock query failures in a row stop the retries', async () => {
+  const t = await setup()
+  for (let i = 0; i < 3; i++) {
+    await t.send({ type: 'connection_ack' })
+    await t.send({ id: 'state:v', type: 'next', payload: { errors: TRANSIENT, data: null } })
+  }
+  const status = await t.recorder.status()
+  assert.equal(status.lockRecording.state, 'off')
+  assert.match(status.lockRecording.detail ?? '', /3 lock queries in a row failed/)
+  assert.match(status.lastError ?? '', /3 times in a row/)
+  await t.send({ type: 'connection_ack' })
+  assert.deepEqual(stateSubscriptions(t.sent).at(-1), VEHICLE_STATE_SUBSCRIPTION)
+})
+
+test('a lock value resets the failure count', async () => {
+  const t = await setup()
+  const fail = async () => {
+    await t.send({ type: 'connection_ack' })
+    await t.send({ id: 'state:v', type: 'error', payload: TRANSIENT })
+  }
+  await fail()
+  await fail()
+  await t.send({ type: 'connection_ack' })
+  await t.doors(LOCKED, 1_000)
+  await fail()
+  await fail()
+  await t.send({ type: 'connection_ack' })
+  assert.deepEqual(stateSubscriptions(t.sent).at(-1), VEHICLE_STATE_LOCK_SUBSCRIPTION)
+  const status = await t.recorder.status()
+  assert.equal(status.lockRecording.state, 'on')
+  assert.match(status.lockRecording.detail ?? '', /2 of 3/)
+})
+
+test('SUBSCRIPTION_LIMIT_EXCEEDED is reported and is not a lock rejection', async () => {
+  const t = await setup()
+  await t.send({ type: 'connection_ack' })
+  const limit = [
+    {
+      message: 'Subscription with given values already exists',
+      extensions: { code: 'BAD_REQUEST_ERROR', reason: 'SUBSCRIPTION_LIMIT_EXCEEDED' },
+    },
+  ]
+  await t.send({ id: 'state:v', type: 'error', payload: limit })
+  await t.send({ id: 'state:v', type: 'next', payload: { errors: limit, data: null } })
+  assert.deepEqual(
+    t.sent.filter((m) => m.id === 'state:v').map((m) => m.type),
+    ['subscribe'],
+  )
+  const status = await t.recorder.status()
+  assert.match(status.lastError ?? '', /^Subscription error/)
+  assert.deepEqual(status.lockRecording, { state: 'waiting', detail: null })
+})
+
+test('lock changes are stored once each, with the vehicle timestamp', async () => {
+  const t = await setup()
+  await t.doors(LOCKED, 1_000)
+  // Rivian replays the current values on every reconnect.
+  await t.doors(LOCKED, 1_000)
+  // A later update with the same values is not a change either.
+  await t.doors(LOCKED, 1_500)
+  // Partial updates: unchanged doors arrive as null.
+  await t.doors(['unlocked', null, null, null], 2_000)
+  await t.doors([null, null, null, null], 2_500)
+  await t.doors(['locked', null, null, null], 3_000)
+  assert.deepEqual(t.events(), [
+    ['lock', 1_000, 'locked'],
+    ['lock', 2_000, 'unlocked'],
+    ['lock', 3_000, 'locked'],
+  ])
+  assert.equal((await t.recorder.status()).vehicleStates[0].lock, 'locked')
+})
+
+test('a replayed older door value neither adds nor reorders events', async () => {
+  const t = await setup()
+  await t.doors(LOCKED, 5_000)
+  await t.doors(['unlocked', null, null, null], 4_000)
+  assert.deepEqual(t.events(), [['lock', 5_000, 'locked']])
+  assert.equal((await t.recorder.status()).vehicleStates[0].lock, 'locked')
+})
+
+test('no lock event while a door is unknown', async () => {
+  const t = await setup()
+  await t.doors(['locked', 'locked', 'locked', null], 1_000)
+  assert.deepEqual(t.events(), [])
+  assert.equal((await t.recorder.status()).vehicleStates[0].lock, null)
+  await t.doors([null, null, null, 'locked'], 2_000)
+  assert.deepEqual(t.events(), [['lock', 2_000, 'locked']])
+})
+
+test('after an eviction the latest stored event keeps a replay from adding a row', async () => {
+  const t = await setup()
+  await t.doors(LOCKED, 1_000)
+  await t.power('CAE=', 1_000)
+  const restarted = new Recorder(t.ctx as never, t.env as never) as unknown as Internals
+  const socket = { send() {} }
+  restarted.ws = socket
+  const send = (message: object) => restarted.onMessage(socket, [VEHICLE], JSON.stringify(message))
+  const update = (value: string, ts: number) =>
+    send({
+      id: 'state:v',
+      type: 'next',
+      payload: {
+        data: {
+          vehicleState: Object.fromEntries(
+            DOOR_FIELDS.map((d) => [d, { timeStamp: new Date(ts).toISOString(), value }]),
+          ),
+        },
+      },
+    })
+  const power = (payload: string, ts: number) =>
+    send({
+      id: 'v',
+      type: 'next',
+      payload: {
+        data: { parallaxMessages: { payload, timestamp: ts, rvm: 'vehicle.power.state' } },
+      },
+    })
+  await update('locked', 1_000)
+  await update('locked', 9_000)
+  await power('CAE=', 1_000)
+  assert.deepEqual(t.events(), [
+    ['lock', 1_000, 'locked'],
+    ['power', 1_000, 'sleep'],
+  ])
+  await update('unlocked', 10_000)
+  assert.deepEqual(t.events(), [
+    ['lock', 1_000, 'locked'],
+    ['lock', 10_000, 'unlocked'],
+    ['power', 1_000, 'sleep'],
+  ])
+})
+
+test('power changes are stored on change only', async () => {
+  const t = await setup()
+  const READY = 'CAM='
+  await t.power(SLEEP, 1_000)
+  await t.power(SLEEP, 2_000)
+  await t.power(READY, 3_000)
+  // An older replay after a newer sample is dropped.
+  await t.power(SLEEP, 2_500)
+  assert.deepEqual(t.events(), [
+    ['power', 1_000, 'sleep'],
+    ['power', 3_000, 'ready'],
+  ])
+  assert.equal((await t.recorder.status()).vehicleStates[0].power, 'ready')
+})
+
+test('a failed lock event write does not stop GPS recording and is retried', async () => {
+  const t = await setup()
+  t.sqlite.exec('ALTER TABLE state_events RENAME TO broken')
+  const fix = (lat: number, ts: number) => ({
+    gnssLocation: {
+      latitude: lat,
+      longitude: 0,
+      timeStamp: new Date(ts).toISOString(),
+      isAuthorized: true,
+    },
+  })
+  await t.doors(LOCKED, 1_000, fix(0, 1_000))
+  await t.doors([null, null, null, null], 6_000, fix(0.001, 6_000))
+  assert.equal(t.internals.states.get('v')?.drive?.id, 'v-6000')
+  assert.match((await t.recorder.status()).lastError ?? '', /State event write failed/)
+  t.sqlite.exec('ALTER TABLE broken RENAME TO state_events')
+  await t.doors([null, null, null, null], 7_000)
+  assert.deepEqual(t.events(), [['lock', 1_000, 'locked']])
+})
+
+/** Locked doors and sleep power at `now`, with the vehicle's own timestamps at 1 s. */
+async function knownState(t: Awaited<ReturnType<typeof setup>>, now: number) {
+  mock.method(Date, 'now', () => now)
+  await t.doors(LOCKED, 1_000)
+  await t.power(SLEEP, 1_000)
+  mock.restoreAll()
+}
+const at = (now: number) => mock.method(Date, 'now', () => now)
+const MINUTE = 60_000
+
+test('a lock fallback writes an unknown lock marker and the next value lands after it', async () => {
+  const t = await setup()
+  await knownState(t, 10_000)
+  at(15_000)
+  await t.send({ type: 'connection_ack' })
+  mock.restoreAll()
+  at(20_000)
+  await t.send({ id: 'state:v', type: 'error', payload: TRANSIENT })
+  assert.equal((await t.recorder.status()).vehicleStates[0].lock, null)
+  // The retry replays the doors with their old timestamp: stored at receipt, after the marker.
+  await t.send({ type: 'connection_ack' })
+  mock.restoreAll()
+  at(30_000)
+  await t.doors(LOCKED, 1_000)
+  assert.deepEqual(t.events(), [
+    ['lock', 1_000, 'locked'],
+    ['lock', 20_000, 'unknown'],
+    ['lock', 30_000, 'locked'],
+    ['power', 1_000, 'sleep'],
+  ])
+})
+
+test('clearing the session writes unknown markers at the last message time', async () => {
+  const t = await setup()
+  await knownState(t, 10_000)
+  at(50_000)
+  await t.internals.onClose(t.internals.ws, 4401, 'Expired')
+  assert.deepEqual(t.events(), [
+    ['lock', 1_000, 'locked'],
+    ['lock', 10_000, 'unknown'],
+    ['power', 1_000, 'sleep'],
+    ['power', 10_000, 'unknown'],
+  ])
+})
+
+test('a reconnect after a long silence writes one marker per kind at the last message time', async () => {
+  const t = await setup()
+  await knownState(t, 10_000)
+  at(10_000 + 11 * MINUTE)
+  await t.send({ type: 'connection_ack' })
+  await t.send({ type: 'connection_ack' })
+  assert.deepEqual(t.events(), [
+    ['lock', 1_000, 'locked'],
+    ['lock', 10_000, 'unknown'],
+    ['power', 1_000, 'sleep'],
+    ['power', 10_000, 'unknown'],
+  ])
+  // The replay after the marker is known true at receipt.
+  await t.doors(LOCKED, 1_000)
+  await t.power(SLEEP, 1_000)
+  assert.deepEqual(t.events(), [
+    ['lock', 1_000, 'locked'],
+    ['lock', 10_000, 'unknown'],
+    ['lock', 10_000 + 11 * MINUTE, 'locked'],
+    ['power', 1_000, 'sleep'],
+    ['power', 10_000, 'unknown'],
+    ['power', 10_000 + 11 * MINUTE, 'sleep'],
+  ])
+})
+
+test('the normal reconnect every few minutes writes no marker and no row', async () => {
+  const t = await setup()
+  await knownState(t, 10_000)
+  at(10_000 + 3 * MINUTE)
+  await t.send({ type: 'connection_ack' })
+  await t.doors(LOCKED, 1_000)
+  await t.power(SLEEP, 1_000)
+  assert.deepEqual(t.events(), [
+    ['lock', 1_000, 'locked'],
+    ['power', 1_000, 'sleep'],
+  ])
+})
+
+test('after an eviction the persisted message time finds the gap', async () => {
+  const t = await setup()
+  await knownState(t, 10_000)
+  assert.equal(t.storage.data.has('lastMessageAt'), false, 'no write per message')
+  at(15_000)
+  await t.internals.alarm()
+  assert.equal(t.storage.data.get('lastMessageAt'), 10_000)
+  mock.restoreAll()
+  const restarted = new Recorder(t.ctx as never, t.env as never) as unknown as Internals
+  const socket = { send() {} }
+  restarted.ws = socket
+  at(10_000 + 20 * MINUTE)
+  await restarted.onMessage(socket, [VEHICLE], JSON.stringify({ type: 'connection_ack' }))
+  assert.deepEqual(t.events(), [
+    ['lock', 1_000, 'locked'],
+    ['lock', 10_000, 'unknown'],
+    ['power', 1_000, 'sleep'],
+    ['power', 10_000, 'unknown'],
+  ])
 })

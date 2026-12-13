@@ -10,6 +10,7 @@ import {
   formatUserInfo,
   formatVehicleState,
 } from '../src/format.ts'
+import type { VehicleState } from '../src/rivian-api.ts'
 import {
   chargingSchedule,
   chargingSession,
@@ -407,4 +408,301 @@ test('formatVehicleState preserves locations on the equator and prime meridian',
     const output = formatVehicleState({ gnssLocation: { latitude, longitude } })
     assert.ok(output.includes(`${latitude}, ${longitude}`))
   }
+})
+
+// ── door lock state without color ───────────────────────────────────
+
+const DOORS = ['FrontLeft', 'FrontRight', 'RearLeft', 'RearRight']
+const doorState = (closed: string | null, locked: (string | null)[]) => {
+  const state: Record<string, { timeStamp: string; value: string | null }> = {}
+  DOORS.forEach((pos, i) => {
+    state[`door${pos}Closed`] = { timeStamp: 't', value: closed }
+    state[`door${pos}Locked`] = { timeStamp: 't', value: locked[i] }
+  })
+  return state
+}
+const doorsOut = (state: ReturnType<typeof doorState>) => strip(formatVehicleState(state))
+
+describe('door lock state as text', () => {
+  const locked = Array(4).fill('locked')
+  const unlocked = Array(4).fill('unlocked')
+
+  test('locked and unlocked output differ', () => {
+    assert.notEqual(doorsOut(doorState('closed', locked)), doorsOut(doorState('closed', unlocked)))
+  })
+
+  test('says the vehicle is locked when all four doors are locked', () => {
+    const out = doorsOut(doorState('closed', locked))
+    assert.match(out, /Vehicle locked/)
+    assert.doesNotMatch(out, /unlocked:/)
+  })
+
+  test('lists the unlocked doors', () => {
+    const out = doorsOut(doorState('closed', ['locked', 'unlocked', 'locked', 'unlocked']))
+    assert.match(out, /Vehicle unlocked: front right, rear right/)
+    assert.doesNotMatch(out, /Vehicle locked/)
+  })
+
+  test('reports unknown lock state for missing values', () => {
+    const out = doorsOut(doorState('closed', Array(4).fill(null)))
+    assert.match(out, /Lock state unknown/)
+    assert.doesNotMatch(out, /Vehicle locked|Vehicle unlocked/)
+  })
+
+  test('a closed door with unknown lock does not count as locked', () => {
+    const out = doorsOut(doorState('closed', ['locked', 'locked', 'locked', null]))
+    assert.match(out, /Lock state unknown: rear right/)
+    assert.doesNotMatch(out, /Vehicle locked/)
+  })
+
+  test('uses a known lock value when closed is null', () => {
+    const out = doorsOut(doorState(null, ['unlocked', 'locked', 'locked', 'locked']))
+    assert.match(out, /Vehicle unlocked: front left/)
+    assert.match(doorsOut(doorState(null, locked)), /Vehicle locked/)
+  })
+
+  test('diagram glyphs differ per state and the legend names them', () => {
+    const glyphs = (state: ReturnType<typeof doorState>) =>
+      doorsOut(state)
+        .split('\n')
+        .filter((l) => /─┤/.test(l))
+        .join('\n')
+    const lockedG = glyphs(doorState('closed', locked))
+    const unlockedG = glyphs(doorState('closed', unlocked))
+    const unknownG = glyphs(doorState('closed', Array(4).fill(null)))
+    const openG = glyphs(doorState('open', locked))
+    assert.equal(new Set([lockedG, unlockedG, unknownG, openG]).size, 4)
+    assert.match(doorsOut(doorState('closed', locked)), /locked.*unlocked.*open.*unknown/)
+  })
+})
+
+describe('null state values', () => {
+  const nul = { timeStamp: 't', value: null }
+
+  test('never prints [object Object] for null-valued entries', () => {
+    const out = strip(formatVehicleState({ batteryLevel: nul, distanceToEmpty: nul }))
+    assert.doesNotMatch(out, /\[object Object\]/)
+    assert.doesNotMatch(out, /batteryLevel|distanceToEmpty/)
+  })
+
+  test('skips value-less object entries', () => {
+    const out = strip(formatVehicleState({ mystery: { timeStamp: 't' } }))
+    assert.doesNotMatch(out, /\[object Object\]|mystery/)
+  })
+
+  test('does not print a section header without rows', () => {
+    const out = strip(formatVehicleState({ batteryLevel: nul, distanceToEmpty: nul }))
+    assert.doesNotMatch(out, /Battery & Range|Other/)
+  })
+
+  test('says so when the vehicle returns no readings', () => {
+    for (const state of [{}, { batteryLevel: nul, distanceToEmpty: nul }] as VehicleState[]) {
+      const out = strip(formatVehicleState(state))
+      assert.match(out, /no readings/)
+      assert.match(out, /asleep or offline/)
+      assert.doesNotMatch(out, /expired/)
+    }
+  })
+
+  test('keeps the header when a row exists', () => {
+    const out = strip(
+      formatVehicleState({ batteryLevel: { timeStamp: 't', value: 48.6 }, distanceToEmpty: nul }),
+    )
+    assert.match(out, /Battery & Range/)
+    assert.match(out, /49%/)
+  })
+
+  test('never prints null in the available build', () => {
+    const state = {
+      otaAvailableVersionYear: { timeStamp: 't', value: 2026 },
+      otaAvailableVersionWeek: nul,
+      otaAvailableVersionNumber: nul,
+    }
+    const out = strip(
+      formatVehicleState({ otaStatus: { timeStamp: 't', value: 'Idle' }, ...state }),
+    )
+    assert.doesNotMatch(out, /null/)
+  })
+})
+
+describe('empty results', () => {
+  const formatters = {
+    formatVehicleState,
+    formatUserInfo,
+    formatOTAStatus,
+    formatDriversAndKeys,
+  }
+  for (const [name, fn] of Object.entries(formatters)) {
+    for (const empty of [null, undefined]) {
+      test(`${name}(${empty}) reports that no data came back`, () => {
+        const out = strip((fn as (x: unknown) => string)(empty))
+        assert.match(out, /No .* returned/)
+        assert.match(out, /session may have expired/)
+      })
+    }
+  }
+})
+
+describe('missing names and currency', () => {
+  const session = (paidTotal: number, currencyCode: string | null) => ({
+    ...chargingSessions[0],
+    paidTotal,
+    currencyCode,
+  })
+
+  test('charging history omits a null currency code', () => {
+    const out = strip(formatChargingHistory([session(5, null)]))
+    assert.doesNotMatch(out, /null/)
+    assert.match(out, /5\.00/)
+  })
+
+  test('charging history keeps USD as $ and other codes as a prefix', () => {
+    assert.match(strip(formatChargingHistory([session(5, 'USD')])), /\$5\.00/)
+    assert.match(strip(formatChargingHistory([session(5, 'EUR')])), /EUR 5\.00/)
+  })
+
+  test('a provisioned user without a first name is not shown as invited', () => {
+    const out = strip(
+      formatDriversAndKeys({
+        invitedUsers: [
+          {
+            __typename: 'ProvisionedUser',
+            firstName: null,
+            lastName: 'Rivera',
+            email: 'x@example.com',
+            roles: ['driver'],
+            devices: [],
+          },
+        ],
+      } as never),
+    )
+    assert.doesNotMatch(out, /undefined|null|invited/)
+    assert.match(out, /Rivera/)
+    assert.match(out, /x@example\.com/)
+    assert.match(out, /driver/)
+  })
+
+  test('a null last name does not print null', () => {
+    const out = strip(
+      formatDriversAndKeys({
+        invitedUsers: [{ firstName: 'Jo', lastName: null, email: 'jo@example.com', roles: [] }],
+      }),
+    )
+    assert.match(out, /Jo \(jo@example\.com\)/)
+    assert.doesNotMatch(out, /null/)
+  })
+
+  test('an unprovisioned user without a status prints no undefined', () => {
+    const out = strip(
+      formatDriversAndKeys({
+        invitedUsers: [{ __typename: 'UnprovisionedUser', email: 'g@example.com' }],
+      } as never),
+    )
+    assert.match(out, /g@example\.com \(invited\)/)
+    assert.doesNotMatch(out, /undefined|null/)
+  })
+
+  test('an unprovisioned user shows its status', () => {
+    const out = strip(
+      formatDriversAndKeys({
+        invitedUsers: [
+          { __typename: 'UnprovisionedUser', email: 'g@example.com', status: 'pending' },
+        ],
+      } as never),
+    )
+    assert.match(out, /invited, pending/)
+  })
+
+  test('schedule duration is shown in hours and minutes', () => {
+    const out = strip(
+      formatChargingSchedule({
+        chargingSchedules: [{ startTime: 60, duration: 100, amperage: 32, enabled: true }],
+      }),
+    )
+    assert.match(out, /\(1h 40m\)/)
+    assert.doesNotMatch(out, /1\.666/)
+  })
+
+  test('schedule duration drops zero minutes', () => {
+    assert.match(strip(formatChargingSchedule(chargingSchedule)), /\(8h\)/)
+  })
+})
+
+describe('live charging session rounding', () => {
+  const live = {
+    ...chargingSession,
+    soc: { value: 48.600002 },
+    power: { value: 11.200000762939453 },
+    current: { value: 46.99999237060547 },
+    rangeAddedThisSession: { value: 12.3456 },
+    totalChargedEnergy: { value: 7.8912345 },
+    timeRemaining: { value: 41.6 },
+  } as never
+
+  test('rounds soc, power, current, energy, range and time', () => {
+    const out = strip(formatChargingSession(live))
+    assert.match(out, /49%/)
+    assert.match(out, /Power\s+11\.2 kW/)
+    assert.match(out, /Current\s+47 A/)
+    assert.match(out, /Energy charged\s+7\.9 kWh/)
+    assert.match(out, /Range added\s+12\.3 miles/)
+    assert.match(out, /Time remaining\s+42 min/)
+    assert.doesNotMatch(out, /\d\.\d{3}/)
+  })
+
+  const priced = (currentPrice: unknown, currentCurrency: string | null) =>
+    strip(
+      formatChargingSession({
+        ...chargingSession,
+        isFreeSession: false,
+        currentPrice,
+        currentCurrency,
+      } as never),
+    )
+
+  test('prints cost with two decimals', () => {
+    assert.match(priced(6.4, '$'), /Cost so far\s+\$6\.40/)
+    assert.match(priced('6.4', 'USD'), /Cost so far\s+\$6\.40/)
+  })
+
+  test('puts a space between a currency code and the amount', () => {
+    assert.match(priced(6.4, 'EUR'), /Cost so far\s+EUR 6\.40/)
+  })
+
+  test('prints the amount alone when the currency is null', () => {
+    const out = priced(6.4, null)
+    assert.match(out, /Cost so far\s+\$?6\.40/)
+    assert.doesNotMatch(out, /null/)
+  })
+})
+
+describe('0.0.0 update placeholder', () => {
+  const placeholder = {
+    ...otaDetails,
+    availableOTAUpdateDetails: { url: null, version: '0.0.0', locale: null },
+  }
+
+  test('formatOTAStatus treats it as no update', () => {
+    const out = strip(formatOTAStatus(placeholder))
+    assert.doesNotMatch(out, /0\.0\.0|Update available/)
+    assert.match(out, /up to date/)
+  })
+
+  test('formatUserInfo treats it as no update', () => {
+    const car = {
+      ...userInfo.vehicles[0].vehicle,
+      availableOTAUpdateDetails: placeholder.availableOTAUpdateDetails,
+    }
+    const out = strip(
+      formatUserInfo({ ...userInfo, vehicles: [{ ...userInfo.vehicles[0], vehicle: car }] }),
+    )
+    assert.doesNotMatch(out, /0\.0\.0|Update available/)
+    assert.match(out, /up to date/i)
+  })
+
+  test('formatUserInfo prints the Software label once per vehicle', () => {
+    const out = strip(formatUserInfo(userInfo))
+    assert.equal(out.match(/Software/g)?.length, 1)
+    assert.match(out, /Software\s+v2025\.42\.0/)
+  })
 })

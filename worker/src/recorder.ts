@@ -1,4 +1,5 @@
-// Recorder: one Durable Object that holds the Rivian websocket and records drives to D1.
+// Recorder: one Durable Object that holds the Rivian websocket and records drives, charging
+// samples and lock and power changes to D1.
 // The open websocket keeps the object in memory; a 60 s alarm reconnects it after
 // evictions, deploys and errors.
 
@@ -49,8 +50,21 @@ import {
 import type { PendingAuthorization, PendingLogin } from './pending.ts'
 import { completeSignIn } from './provider.ts'
 import {
+  type DoorLocks,
+  eventToStore,
+  hasDoorValue,
+  type LockState,
+  mergeDoorLocks,
+  type StateEvent,
+  type StateKind,
+  UNKNOWN,
+  vehicleLock,
+} from './state-events.ts'
+import {
+  classifyStateError,
   pointFromVehicleState,
   STATE_ID_PREFIX,
+  VEHICLE_STATE_LOCK_SUBSCRIPTION,
   VEHICLE_STATE_SUBSCRIPTION,
   type VehicleStateData,
 } from './vehicle-state.ts'
@@ -63,6 +77,17 @@ const CLOSE_AUTH = [4401, 4403]
 const RECONNECT_MS = 2_000
 const BACKOFF_MIN_MS = 10_000
 const BACKOFF_MAX_MS = 15 * 60_000
+/**
+ * Consecutive failed lock queries before the recorder stops asking for the lock fields until
+ * it restarts. A received lock value resets the count.
+ */
+const MAX_LOCK_FAILURES = 3
+/**
+ * Silence longer than this before a connection comes back marks lock and power unknown from
+ * the last message. Rivian closes every ~3 minutes and replays current values on each
+ * subscribe, so a connected recorder hears something at least every few minutes.
+ */
+const SILENCE_MS = 10 * 60_000
 /** Flush buffered points to D1 after this many (one minute at the 5 s interval). */
 const FLUSH_POINTS = 12
 
@@ -82,6 +107,10 @@ interface VehicleState {
   /** Timestamp of the latest power sample, so a replayed older one cannot replace it. */
   powerAt: number
   odometerKm: number | null
+  /** Last known lock per door. Not persisted: after an eviction the subscribe replay refills it. */
+  doors: DoorLocks
+  /** Latest stored state event per kind. Undefined until read from D1, so an eviction adds no row. */
+  events: Partial<Record<StateKind, StateEvent | null>>
 }
 
 export interface RecorderStatus {
@@ -91,6 +120,13 @@ export interface RecorderStatus {
   openDrives: { vehicleId: string; startedAt: number; distanceM: number }[]
   lastMessageAt: number | null
   lastError: string | null
+  /**
+   * `waiting` until the first lock value since the object started, then `on`. `off` once lock
+   * fields are dropped for the life of the object; `detail` says why, or names a retry.
+   */
+  lockRecording: { state: 'waiting' | 'on' | 'off'; detail: string | null }
+  /** Live lock and power state per vehicle; null when unknown since the last restart. */
+  vehicleStates: { vehicleId: string; lock: LockState | null; power: PowerState | null }[]
 }
 
 export class Recorder extends DurableObject<Env> {
@@ -103,7 +139,20 @@ export class Recorder extends DurableObject<Env> {
   /** No reconnect before this time. The 60 s watchdog alarm still runs, to flush points. */
   private retryAt = 0
   private lastMessageAt: number | null = null
+  /** `lastMessageAt` as last written to storage by the watchdog, to skip repeat writes. */
+  private storedMessageAt: number | null = null
   private lastError: string | null = null
+  /** Set when the server rejects the lock fields. In memory: a restart tries them again. */
+  private lockFieldsRejected = false
+  /** Why the lock fields were dropped, for `recorder_status`. */
+  private lockOffReason: string | null = null
+  /** True once a door lock value arrived since the object started. */
+  private lockValueSeen = false
+  /** Failed lock queries since the last lock value, counted once per connection. */
+  private lockFailures = 0
+  private lockFailedThisConnection = false
+  /** Vehicles whose current vehicleState subscription asks for the lock fields. */
+  private lockSubscriptions = new Set<string>()
 
   /**
    * OAuth sign-in. The typed password logs in to a separate session; the recording session is
@@ -209,15 +258,33 @@ export class Recorder extends DurableObject<Env> {
   async status(): Promise<RecorderStatus> {
     const session = await this.session()
     await this.loadStates()
+    const vehicles = await this.vehicles()
     return {
       loggedIn: Boolean(session.userSessionToken),
       connected: this.ws?.readyState === WebSocket.OPEN,
-      vehicles: await this.vehicles(),
+      vehicles,
       openDrives: [...this.states.entries()].flatMap(([vehicleId, s]) =>
         s.drive ? [{ vehicleId, startedAt: s.drive.startedAt, distanceM: s.drive.distanceM }] : [],
       ),
       lastMessageAt: this.lastMessageAt,
       lastError: this.lastError,
+      lockRecording: this.lockFieldsRejected
+        ? { state: 'off', detail: this.lockOffReason }
+        : {
+            state: this.lockValueSeen ? 'on' : 'waiting',
+            detail:
+              this.lockFailures > 0
+                ? `last lock query failed (${this.lockFailures} of ${MAX_LOCK_FAILURES} in a row), retrying on the next connection`
+                : null,
+          },
+      vehicleStates: vehicles.map((v) => {
+        const s = this.states.get(v.id)
+        return {
+          vehicleId: v.id,
+          lock: (s && vehicleLock(s.doors)?.value) ?? null,
+          power: s?.power ?? null,
+        }
+      }),
     }
   }
 
@@ -229,6 +296,11 @@ export class Recorder extends DurableObject<Env> {
   private async watchdog(): Promise<void> {
     await this.loadStates()
     const now = Date.now()
+    // At most once a minute, so a gap is still found after an eviction or crash.
+    if (this.lastMessageAt !== null && this.lastMessageAt !== this.storedMessageAt) {
+      await this.ctx.storage.put('lastMessageAt', this.lastMessageAt)
+      this.storedMessageAt = this.lastMessageAt
+    }
     try {
       for (const [vehicleId, state] of this.states) {
         if (state.closing || (state.drive && shouldClose(state.drive, now, null))) {
@@ -352,7 +424,8 @@ export class Recorder extends DurableObject<Env> {
         data?: {
           parallaxMessages?: { payload: string; timestamp: string | number; rvm: string }
           vehicleState?: VehicleStateData
-        }
+        } | null
+        errors?: unknown[]
       }
     }
     if (message.type === 'ping') {
@@ -360,6 +433,8 @@ export class Recorder extends DurableObject<Env> {
     } else if (message.type === 'connection_ack') {
       this.backoffMs = 0
       this.retryAt = 0
+      this.lockSubscriptions.clear()
+      this.lockFailedThisConnection = false
       for (const vehicle of vehicles) {
         ws.send(
           JSON.stringify({
@@ -372,30 +447,113 @@ export class Recorder extends DurableObject<Env> {
             },
           }),
         )
-        // GPS every 3-7 s, against about once a minute from parallax GNSS.
-        ws.send(
-          JSON.stringify({
-            id: `${STATE_ID_PREFIX}${vehicle.id}`,
-            type: 'subscribe',
-            payload: {
-              operationName: 'VehicleState',
-              query: VEHICLE_STATE_SUBSCRIPTION,
-              variables: { vehicleID: vehicle.id },
-            },
-          }),
-        )
+        this.subscribeState(ws, vehicle.id, !this.lockFieldsRejected)
+      }
+      const lastSeen =
+        this.lastMessageAt ?? (await this.ctx.storage.get<number>('lastMessageAt')) ?? null
+      if (lastSeen !== null && Date.now() - lastSeen > SILENCE_MS) {
+        for (const vehicle of vehicles)
+          await this.markUnknown(vehicle.id, ['lock', 'power'], lastSeen)
       }
     } else if (message.type === 'next' && message.id?.startsWith(STATE_ID_PREFIX)) {
-      await this.onVehicleState(
-        message.id.slice(STATE_ID_PREFIX.length),
-        message.payload?.data?.vehicleState,
-      )
+      const vehicleId = message.id.slice(STATE_ID_PREFIX.length)
+      const errors = message.payload?.errors
+      // GPS in the same message still counts, whatever happened to the lock fields.
+      await this.onVehicleState(vehicleId, message.payload?.data?.vehicleState)
+      if (errors?.length && this.lockSubscriptions.has(vehicleId)) {
+        // Execution errors leave the operation open: end it before the GPS-only retry.
+        await this.lockQueryFailed(ws, vehicleId, errors, true)
+      }
     } else if (message.type === 'next' && message.id) {
       const parallax = message.payload?.data?.parallaxMessages
       if (parallax) await this.onParallax(message.id, parallax)
     } else if (message.type === 'error') {
-      this.lastError = `Subscription error (${message.id}): ${JSON.stringify(message.payload).slice(0, 300)}`
+      const detail = JSON.stringify(message.payload).slice(0, 300)
+      const vehicleId = message.id?.startsWith(STATE_ID_PREFIX)
+        ? message.id.slice(STATE_ID_PREFIX.length)
+        : null
+      if (vehicleId !== null && this.lockSubscriptions.has(vehicleId)) {
+        await this.lockQueryFailed(ws, vehicleId, message.payload, false)
+      } else {
+        this.lastError = `Subscription error (${message.id}): ${detail}`
+      }
     }
+  }
+
+  /**
+   * The lock query failed, in an `error` or in a `next` with errors (`open`: the operation is
+   * still running). GPS must not depend on the unverified lock fields, so every branch but the
+   * subscription limit resubscribes GPS only. Missing fields drop them until a restart; other
+   * failures retry on the next connection, up to MAX_LOCK_FAILURES in a row.
+   */
+  private async lockQueryFailed(
+    ws: WebSocket,
+    vehicleId: string,
+    errors: unknown,
+    open: boolean,
+  ): Promise<void> {
+    const id = `${STATE_ID_PREFIX}${vehicleId}`
+    const detail = JSON.stringify(errors).slice(0, 300)
+    const kind = classifyStateError(errors)
+    if (kind === 'limit') {
+      // Not about the lock fields: reported as before lock recording existed.
+      this.lastError = `Subscription error (${id}): ${detail}`
+      return
+    }
+    if (open) ws.send(JSON.stringify({ id, type: 'complete' }))
+    this.subscribeState(ws, vehicleId, false)
+    if (kind === 'transient' && !this.lockFailedThisConnection) {
+      this.lockFailedThisConnection = true
+      this.lockFailures++
+    }
+    if (kind === 'missing') {
+      this.lockFieldsRejected = true
+      this.lockOffReason = `Rivian rejected the lock fields: ${detail}`
+      this.lastError = `Lock fields rejected, recording GPS only until the recorder restarts (${id}): ${detail}`
+    } else if (this.lockFailures >= MAX_LOCK_FAILURES) {
+      this.lockFieldsRejected = true
+      this.lockOffReason = `${MAX_LOCK_FAILURES} lock queries in a row failed: ${detail}`
+      this.lastError = `Lock query failed ${MAX_LOCK_FAILURES} times in a row, recording GPS only until the recorder restarts (${id}): ${detail}`
+    } else {
+      this.lastError = `Lock query failed (attempt ${this.lockFailures} of ${MAX_LOCK_FAILURES}), recording GPS only until the next connection (${id}): ${detail}`
+    }
+    await this.markUnknown(vehicleId, ['lock'], Date.now())
+  }
+
+  /**
+   * Records that the lock or power state is unknown from `ts` on, and forgets the live
+   * values. No row when the latest one is already unknown.
+   */
+  private async markUnknown(vehicleId: string, kinds: StateKind[], ts: number): Promise<void> {
+    // Before state(): loadStates restores open drives only into an empty map.
+    await this.loadStates()
+    const state = this.state(vehicleId)
+    for (const kind of kinds) {
+      if (kind === 'lock') state.doors = {}
+      else state.power = null
+      await this.recordEvent(vehicleId, kind, { ts, value: UNKNOWN })
+    }
+  }
+
+  /**
+   * GPS every 3-7 s, against about once a minute from parallax GNSS, plus the door locks
+   * unless the server rejected them. An `error` message ends the operation, so its id is free
+   * for the GPS-only retry.
+   */
+  private subscribeState(ws: WebSocket, vehicleId: string, withLocks: boolean): void {
+    if (withLocks) this.lockSubscriptions.add(vehicleId)
+    else this.lockSubscriptions.delete(vehicleId)
+    ws.send(
+      JSON.stringify({
+        id: `${STATE_ID_PREFIX}${vehicleId}`,
+        type: 'subscribe',
+        payload: {
+          operationName: 'VehicleState',
+          query: withLocks ? VEHICLE_STATE_LOCK_SUBSCRIPTION : VEHICLE_STATE_SUBSCRIPTION,
+          variables: { vehicleID: vehicleId },
+        },
+      }),
+    )
   }
 
   private async onParallax(
@@ -416,6 +574,7 @@ export class Recorder extends DurableObject<Env> {
       if (ts < state.powerAt) return
       state.powerAt = ts
       state.power = decodePowerState(msg.payload)
+      if (state.power) await this.recordEvent(vehicleId, 'power', { ts, value: state.power })
       if (
         state.drive &&
         ts >= state.drive.lastMovingAt &&
@@ -436,8 +595,45 @@ export class Recorder extends DurableObject<Env> {
   ): Promise<void> {
     await this.loadStates()
     this.lastMessageAt = Date.now()
+    const state = this.state(vehicleId)
+    if (hasDoorValue(data)) {
+      this.lockValueSeen = true
+      this.lockFailures = 0
+    }
+    state.doors = mergeDoorLocks(state.doors, data)
     const point = pointFromVehicleState(data)
     if (point) await this.onPoint(vehicleId, point)
+    // Checked on every update, so a failed write is retried by the next one.
+    const lock = vehicleLock(state.doors)
+    if (lock) await this.recordEvent(vehicleId, 'lock', lock)
+  }
+
+  /**
+   * Stores a lock or power change, or an `unknown` marker; see `eventToStore`. After an
+   * eviction the latest row is read first, so a replayed value adds no row. Write errors go to `lastError` and never reach GPS recording;
+   * the watermark moves only after a successful write, so the next update retries.
+   */
+  private async recordEvent(vehicleId: string, kind: StateKind, next: StateEvent): Promise<void> {
+    const state = this.state(vehicleId)
+    try {
+      if (state.events[kind] === undefined) {
+        state.events[kind] = await this.env.DB.prepare(
+          'SELECT ts, value FROM state_events WHERE vehicle_id = ? AND kind = ? ORDER BY ts DESC LIMIT 1',
+        )
+          .bind(vehicleId, kind)
+          .first<StateEvent>()
+      }
+      const row = eventToStore(state.events[kind] ?? null, next, Date.now())
+      if (!row) return
+      await this.env.DB.prepare(
+        'INSERT OR IGNORE INTO state_events (vehicle_id, kind, ts, value) VALUES (?, ?, ?, ?)',
+      )
+        .bind(vehicleId, kind, row.ts, row.value)
+        .run()
+      state.events[kind] = row
+    } catch (error) {
+      this.lastError = `State event write failed: ${error instanceof Error ? error.message : String(error)}`
+    }
   }
 
   /** One GPS point from either source. Older points, such as replays on subscribe, are dropped. */
@@ -502,6 +698,10 @@ export class Recorder extends DurableObject<Env> {
       this.lastError = `Rivian rejected the session (${code} ${reason}). Reconnect the Rivian connector to sign in again.`
       const session = await this.session()
       await this.ctx.storage.put('session', { ...session, userSessionToken: '' })
+      const since = this.lastMessageAt ?? Date.now()
+      for (const vehicle of await this.vehicles()) {
+        await this.markUnknown(vehicle.id, ['lock', 'power'], since)
+      }
     } else {
       await this.fail(new Error(`Websocket closed: ${code} ${reason}`))
     }
@@ -525,6 +725,8 @@ export class Recorder extends DurableObject<Env> {
         power: null,
         powerAt: 0,
         odometerKm: null,
+        doors: {},
+        events: {},
       }
       this.states.set(vehicleId, state)
     }

@@ -2,17 +2,40 @@
 // Rivian sends an update every 3-7 s; gnssLocation is null in most updates while parked
 // (read-only probe, 2026-10-11). Its gnssError values equal parallax GNSS fields 6 and 8,
 // so the values are SI: speed in m/s, altitude in m.
+// The door lock fields work over HTTP. In the subscription they are not verified live
+// (2026-12-13), so the recorder falls back to the GPS-only query when the server rejects them.
 
 import type { Point } from './drive.ts'
 
-export const VEHICLE_STATE_SUBSCRIPTION = `subscription VehicleState($vehicleID: String!) {
+/** Door lock fields, each `{ timeStamp value }` with value `locked` or `unlocked`. */
+export const DOORS = [
+  'doorFrontLeftLocked',
+  'doorFrontRightLocked',
+  'doorRearLeftLocked',
+  'doorRearRightLocked',
+] as const
+export type Door = (typeof DOORS)[number]
+
+const GPS_FIELDS = [
+  'gnssLocation { latitude longitude timeStamp isAuthorized }',
+  'gnssSpeed { timeStamp value }',
+  'gnssBearing { timeStamp value }',
+  'gnssAltitude { timeStamp value }',
+]
+
+const subscription = (fields: string[]) => `subscription VehicleState($vehicleID: String!) {
   vehicleState(id: $vehicleID) {
-    gnssLocation { latitude longitude timeStamp isAuthorized }
-    gnssSpeed { timeStamp value }
-    gnssBearing { timeStamp value }
-    gnssAltitude { timeStamp value }
+${fields.map((f) => `    ${f}`).join('\n')}
   }
 }`
+
+/** GPS only. The fallback when the server rejects the lock fields. */
+export const VEHICLE_STATE_SUBSCRIPTION = subscription(GPS_FIELDS)
+/** GPS plus the four door locks. Only one VehicleState subscription per vehicle is reliable. */
+export const VEHICLE_STATE_LOCK_SUBSCRIPTION = subscription([
+  ...GPS_FIELDS,
+  ...DOORS.map((d) => `${d} { timeStamp value }`),
+])
 
 /** Subscription ids for vehicleState are this prefix plus the vehicle id. */
 export const STATE_ID_PREFIX = 'state:'
@@ -22,7 +45,12 @@ interface Timed {
   value: number | null
 }
 
-export interface VehicleStateData {
+export interface TimedText {
+  timeStamp: string
+  value: string | null
+}
+
+export interface VehicleStateData extends Partial<Record<Door, TimedText | null>> {
   gnssLocation?: {
     latitude: number | null
     longitude: number | null
@@ -55,4 +83,21 @@ export function pointFromVehicleState(data: VehicleStateData | null | undefined)
     speedMps: at(data.gnssSpeed),
     bearing: bearing === null ? null : ((bearing % 360) + 360) % 360,
   }
+}
+
+/** Error codes meaning the queried fields do not exist (Apollo validation). */
+const MISSING_FIELD_CODES = ['GRAPHQL_VALIDATION_FAILED', 'BAD_USER_INPUT']
+
+/**
+ * What a vehicleState subscription error says about the lock fields. `missing`: the fields do
+ * not exist. `limit`: SUBSCRIPTION_LIMIT_EXCEEDED, about the subscription, not the fields; the
+ * code or the reason may carry it, so the whole error is searched. `transient`: anything else.
+ */
+export function classifyStateError(errors: unknown): 'missing' | 'limit' | 'transient' {
+  if (JSON.stringify(errors ?? null).includes('SUBSCRIPTION_LIMIT_EXCEEDED')) return 'limit'
+  const list = Array.isArray(errors) ? errors : [errors]
+  const codes = list.map((e) => (e as { extensions?: { code?: unknown } } | null)?.extensions?.code)
+  return codes.some((c) => typeof c === 'string' && MISSING_FIELD_CODES.includes(c))
+    ? 'missing'
+    : 'transient'
 }
