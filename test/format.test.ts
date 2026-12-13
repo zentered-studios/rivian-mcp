@@ -267,6 +267,35 @@ describe('formatChargingHistory', () => {
     const out = strip(formatChargingHistory([]))
     assert.match(out, /No charging history/)
   })
+
+  test('shows range added in km', () => {
+    const out = strip(formatChargingHistory(chargingSessions))
+    assert.match(out, /Range/)
+    assert.match(out, /201 km/)
+    assert.match(out, /310 km/)
+  })
+
+  test('leaves out the vehicle column for a single vehicle', () => {
+    const one = chargingSessions.map((s) => ({ ...s, vehicleId: 'a', vehicleName: 'Truck' }))
+    const out = strip(formatChargingHistory(one))
+    assert.doesNotMatch(out, /Vehicle|Truck/)
+  })
+
+  test('names the vehicle when sessions come from more than one', () => {
+    const [first, second, third] = chargingSessions
+    const out = strip(
+      formatChargingHistory([
+        { ...first, vehicleId: 'a', vehicleName: 'Truck' },
+        { ...second, vehicleId: 'b', vehicleName: 'Wagon' },
+        { ...third, vehicleId: 'b', vehicleName: null },
+      ]),
+    )
+    assert.match(out, /Vehicle/)
+    assert.match(out, /Truck/)
+    assert.match(out, /Wagon/)
+    // A session without a name falls back to its vehicle id
+    assert.match(out, /^\s+Nov 10, 2025\s.*\sb\s/m)
+  })
 })
 
 // ── formatChargingSession ───────────────────────────────────────────

@@ -770,8 +770,15 @@ export function formatChargingHistory(sessions: HistoryRow[] | null | undefined,
       : `Charging History (${total} sessions)`
   const lines: (string | null)[] = [section(heading), '']
 
-  const headers = ['Date', 'Time', 'Duration', 'Energy', 'Cost']
-  const colWidths = [14, 22, 10, 12, 10]
+  // Name the vehicle only when the rows come from more than one
+  const vehicleOf = (s: HistoryRow) => s.vehicleName || s.vehicleId || '-'
+  const multiVehicle = new Set(sessions.map((s) => s.vehicleId ?? s.vehicleName)).size > 1
+  const headers = ['Date', 'Time', 'Duration', 'Energy', 'Range', 'Cost']
+  const colWidths = [14, 22, 10, 12, 9, 10]
+  if (multiVehicle) {
+    headers.splice(1, 0, 'Vehicle')
+    colWidths.splice(1, 0, 14)
+  }
   const rows: string[][] = []
 
   for (const s of sessions) {
@@ -791,6 +798,8 @@ export function formatChargingHistory(sessions: HistoryRow[] | null | undefined,
     const duration = hours > 0 ? `${hours}h ${mins}m` : `${mins}m`
 
     const energy = s.totalEnergyKwh != null ? `${s.totalEnergyKwh.toFixed(1)} kWh` : '-'
+    // The reference reads rangeAdded as km (47 for 12.7 kWh on an R1S)
+    const range = s.rangeAddedKm != null ? `${fmt(s.rangeAddedKm)} km` : '-'
 
     let cost = '-'
     if (s.paidTotal != null && s.paidTotal > 0) {
@@ -799,7 +808,9 @@ export function formatChargingHistory(sessions: HistoryRow[] | null | undefined,
       cost = c.green('Free')
     }
 
-    rows.push([date, `${startTime}–${endTime}`, duration, energy, cost])
+    const row = [date, `${startTime}–${endTime}`, duration, energy, range, cost]
+    if (multiVehicle) row.splice(1, 0, vehicleOf(s))
+    rows.push(row)
   }
 
   lines.push(table(headers, rows, colWidths))

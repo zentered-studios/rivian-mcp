@@ -157,7 +157,8 @@ export function registerQueryTools(server: McpServer, ctx: QueryContext): void {
     {
       description: [
         'List past charging sessions, newest first. Each row has date, start and end time, duration,',
-        'energy in kWh, cost or free, city, charging network and charger type (home, public or other).',
+        'energy in kWh, range added in km, cost or free, city, charging network and charger type (home,',
+        'public or other), plus the vehicle name when the sessions come from more than one vehicle.',
         'Use it for completed sessions. For a charge in progress use rivian_get_charging_session.',
         'Returns readable text. Includes charging sessions from every vehicle on the account.',
         SIGNED_IN,
