@@ -151,7 +151,7 @@ Tested in the Codex desktop app.
 
 ## When Rivian signs you out
 
-Rivian ends sign-ins after a while. The recorder cannot renew a session on its own: no documented Rivian operation does that. When the session ends, tools answer "Rivian session expired. Reconnect the Rivian connector." or "Not signed in to Rivian". Open **Settings**, then **Connectors**, select the Rivian connector, and connect it again. You sign in once more, and recording continues.
+Rivian ends sign-ins after a while. The recorder cannot renew a session on its own: no documented Rivian operation does that. When the session ends, tools answer "Rivian session expired. Reconnect the Rivian connector." or "Not signed in to Rivian". Open **Settings**, then **Connectors**, select the Rivian connector, and connect it again. You sign in once more, and recording continues. The connector's own sign-in stays valid while you use it at least once every 30 days.
 
 A session can also stop delivering data without an error. Ask "Is the recorder running?" The first line of `recorder_status` reads:
 

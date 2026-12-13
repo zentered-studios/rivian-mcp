@@ -403,7 +403,7 @@ Rejected on `User`: `userId`, `locale`, `preferences`, `orders`.
 - `planTrip` / `planTripWithMultiStop`: trip planning with charging stops. `planTrip` with the upstream argument shape (`origin`, `destination`, `bearing`, `vehicleId`, `startingSoc`, `startingRangeMeters`) fails gateway validation (Oct 2026). The gateway hides why.
 - `places`: place search (Google Places integration)
 
-**Charging endpoint (`/chrg/user/graphql`):**
+**Charging endpoint (`/chrg/user/graphql`, retired: 404 HTML for every caller, 2026-12-13):**
 
 - `ChargerDetails(id)`: DC charging station details
 - `CheckByRivianId`: linked third-party charging accounts
@@ -523,7 +523,7 @@ Four read-only probe rounds found no assistant, chat, conversation, or intellige
 
 **Endpoint paths on `rivian.com/api/gql/` (POST `{ __typename }`):**
 
-- Exist (200, `Query`): `gateway`, `chrg/user`, `orders`, `content`.
+- Exist (200, `Query`): `gateway`, `orders`, `content`. `chrg/user` returned 200 until late 2026 and 404 HTML since; `getCompletedSessionSummariesV2` and `getLiveSessionHistory` pass gateway validation (2026-12-13).
 - Does not exist (404 marketing HTML, same as a bogus control): `trips`, and every assistant-style name tried (`assistant`, `ai`, `chat`, `rai`, `intelligence`, `conversation`, `conversations`, `ria`, `assistant/user`, `ai/user`, `support`, `service`, `notifications`).
 - Inconclusive: `t2d` returned a 503 nginx page, likely a transient outage. Retry later.
 
