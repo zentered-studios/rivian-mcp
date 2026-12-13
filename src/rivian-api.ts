@@ -6,7 +6,6 @@
  */
 
 const GRAPHQL_GATEWAY = 'https://rivian.com/api/gql/gateway/graphql'
-const GRAPHQL_CHARGING = 'https://rivian.com/api/gql/chrg/user/graphql'
 const REQUEST_TIMEOUT_MS = 30_000
 export const APOLLO_CLIENT_NAME = 'com.rivian.ios.consumer-apollo-ios'
 
@@ -503,9 +502,9 @@ export async function getLiveChargingSession(
 
   const data = (
     await gql<{ getLiveSessionHistory: LiveChargingSession | null }>(
-      GRAPHQL_CHARGING,
+      GRAPHQL_GATEWAY,
       body,
-      chargingHeaders(session),
+      authHeaders(session),
     )
   ).getLiveSessionHistory
   // The query returns an all-null object when no session is active
@@ -575,9 +574,9 @@ export async function getChargingHistory(
     }
     const result: HistoryPage = (
       await gql<{ getCompletedSessionSummariesV2: HistoryPage }>(
-        GRAPHQL_CHARGING,
+        GRAPHQL_GATEWAY,
         body,
-        chargingHeaders(session),
+        authHeaders(session),
       )
     ).getCompletedSessionSummariesV2
     if (!result) {
@@ -776,13 +775,6 @@ export function restoreSession(session: Session, saved: SavedSession): void {
 
 function authHeaders(session: Session) {
   return { 'A-Sess': session.appSessionToken, 'U-Sess': session.userSessionToken }
-}
-
-function chargingHeaders(session: Session) {
-  return {
-    'U-Sess': session.userSessionToken,
-    Authorization: `Bearer ${session.accessToken}`,
-  }
 }
 
 interface GqlResponse<T> {

@@ -75,7 +75,7 @@ External API docs: `../rivian-api/app/` (local clone of `kaedenbrinkman/rivian-a
 
 1. Consult `.claude/skills/SKILL.md` for confirmed-working fields and what has already been tested
 2. Add an exported function to `src/rivian-api.ts`
-3. Gateway queries use `authHeaders()`, charging queries use `chargingHeaders()`
+3. Every query goes to the gateway with `authHeaders()`. Rivian retired `/chrg/user/graphql` (404 HTML for every caller, 2026-12-13); its charging queries answer on the gateway
 4. Use `vehicleState(id: $vehicleID)` for vehicle state. The variable is `vehicleID`, not `vehicleId`
 5. Add formatting to `src/format.ts` and a shared query tool in `src/tools.ts`
 
@@ -93,7 +93,7 @@ The OTP post must stay safe to repeat: Safari posts it twice when it fills the c
 
 `oauth.ts` serves `/authorize` for password entry, then OTP entry. Only the owner's email can sign in. The optional `RIVIAN_EMAIL` secret pins the owner; otherwise the first accepted sign-in claims ownership. `logins.ts` stores the email as `owner` in Recorder storage. The secret is typed in `worker/src/env.d.ts`.
 
-Both sign-in steps count against `LOGIN_LIMITER`. Pending sign-ins use separate `pending:<id>` entries, with a 10-minute TTL and a maximum of 5 entries (`pending.ts`). The recording session changes only after successful authentication. Users reconnect the connector when Rivian ends the session.
+Both sign-in steps count against `LOGIN_LIMITER`. Pending sign-ins use separate `pending:<id>` entries, with a 10-minute TTL and a maximum of 5 entries (`pending.ts`). The recording session changes only after successful authentication. Users reconnect the connector when Rivian ends the session. `refreshTokenIdleTTL` in `provider.ts` keeps a connector grant alive while Claude refreshes it at least every 30 days; the library default expires it 30 days after sign-in.
 
 Do not add a password secret or a Worker login tool. Keep `.dev.vars.example` absent: the Deploy button would prompt for every secret it listed. Sign-in cookies use `__Host-` and `Secure`; browsers send them to `localhost`, but most HTTP clients do not.
 

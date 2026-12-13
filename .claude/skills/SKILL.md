@@ -28,14 +28,14 @@ Forbidden: `sendVehicleCommand`, `setVehicleName`, `setChargingSchedules`, any w
 
 ## API Endpoints
 
-| Endpoint                                       | Purpose                                       | Auth                                                      |
-| ---------------------------------------------- | --------------------------------------------- | --------------------------------------------------------- |
-| `https://rivian.com/api/gql/gateway/graphql`   | Auth, vehicle info, state, schedules, drivers | `authHeaders()` → `{ A-Sess, U-Sess }`                    |
-| `https://rivian.com/api/gql/chrg/user/graphql` | Charging history, live session                | `chargingHeaders()` → `{ U-Sess, Authorization: Bearer }` |
+| Endpoint                                       | Purpose                                       | Auth                                   |
+| ---------------------------------------------- | --------------------------------------------- | -------------------------------------- |
+| `https://rivian.com/api/gql/gateway/graphql`   | Auth, vehicle info, state, schedules, drivers | `authHeaders()` → `{ A-Sess, U-Sess }` |
+| `https://rivian.com/api/gql/chrg/user/graphql` | Retired: 404 HTML since 2026-12               | Charging queries moved to the gateway  |
 
 > Introspection is blocked on both endpoints. `/orders/graphql` and `/t2d/graphql` exist but are untested.
 >
-> **Discovery tip:** the charging endpoint returns Apollo `Did you mean "..."?` suggestions and full validation messages (unknown field, missing required argument with its type). Probe it with near-complete names to enumerate fields and arguments. The gateway masks every validation error as `Error in GraphQL validation`, so probe it one field per request.
+> **Discovery tip:** the retired charging endpoint returned Apollo `Did you mean "..."?` suggestions and full validation messages (unknown field, missing required argument with its type). Probe it with near-complete names to enumerate fields and arguments. The gateway masks every validation error as `Error in GraphQL validation`, so probe it one field per request.
 
 All HTTP requests have a 30-second timeout. Failed requests are not automatically retried, including authentication mutations. `gql()` reads the body as JSON for every status and never puts the body into an error. See "Common Errors" for how it classifies failures.
 
