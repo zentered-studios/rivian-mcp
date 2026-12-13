@@ -1,18 +1,9 @@
 import assert from 'node:assert/strict'
-import { registerHooks } from 'node:module'
 import { afterEach, mock, test } from 'node:test'
 import { fakeD1 } from './support/d1.ts'
 import './support/cloudflare-stub.ts'
 
-// apps.ts imports the built view as text; tests do not need it.
-registerHooks({
-  load(url, context, next) {
-    if (url.endsWith('.html')) {
-      return { format: 'module', source: 'export default ""', shortCircuit: true }
-    }
-    return next(url, context)
-  },
-})
+// Dynamic: the stub must resolve `cloudflare:workers` and the `.html` view first.
 const { registerTools } = await import('../src/mcp.ts')
 const { registerApps } = await import('../src/apps.ts')
 
