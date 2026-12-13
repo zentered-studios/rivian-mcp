@@ -21,14 +21,21 @@ import { geocodeKey, type PlaceInfo, reverseGeocodeMany } from './geocode.ts'
 import { RVM_CHARGE_BREAKDOWN } from './parallax.ts'
 import {
   type BreakdownSample,
-  canCompare,
   DEFAULT_RADIUS_M,
-  describeParked,
   type LatLon,
   MIN_RATE_HOURS,
   type ParkedDrive,
   parkedEnergy,
+  type RateFields,
 } from './parked.ts'
+import {
+  canCompare,
+  type Difference,
+  describeParked,
+  type ParkedAnswer,
+  parkedAnswer,
+  type Rate,
+} from './parked-answer.ts'
 import { BREAKDOWN_SQL, PARKED_DRIVES_SQL, STATE_EVENTS_SQL } from './queries.ts'
 import type { RecorderStatus } from './recorder.ts'
 import { SILENCE_MS, type StateEvent } from './state-events.ts'
@@ -424,19 +431,22 @@ export function registerTools(server: McpServer, env: Env): void {
     'get_parked_energy',
     {
       description: [
-        'Compare the energy the vehicle uses while parked locked against parked unlocked, at one',
-        'parking place. Parked time (outside recorded drives) is split by lock state and by',
-        'charging, and each bucket reports hours, hours per power state (sleep, standby, ready, go),',
-        'kWh delivered by the charger, kWh change in the pack (SoC times capacity), and average kW:',
-        'delivered, into the pack and overhead (delivered minus pack gain) while charging, drain while',
-        `not charging. A rate appears only with at least ${MIN_RATE_HOURS} h covered by battery samples,`,
-        'with a bound from the 0.1 % SoC resolution. Time with no recorded lock state is its own',
-        'unknown bucket; lock changes are recorded only since lock recording was added. Parked',
-        'stretches where the odometer moved 2 km or more between drives (driving the recorder',
-        'missed) are left out and listed with their km. The place',
-        'defaults to the one with the most parked hours; pass lat and lon for another. Returns text',
-        'plus structured data. For charging sessions use show_charging; for live locks use',
-        'rivian_get_vehicle_state.',
+        'Answer whether the vehicle uses more energy parked locked or parked unlocked, at one parking',
+        'place, while charging (overhead: charger energy that does not reach the pack) and while not',
+        'charging (drain from the pack). The text opens with the answer: both rates, the difference',
+        'with its bound, and kWh per 12 h and per day. When only one side has enough data, it compares',
+        'that side against time with no lock record, labeled as not a locked-against-unlocked result,',
+        'and lists the hours still missing. It also gives the share of parked time awake (ready or go)',
+        'and asleep (sleep or standby) per lock state, with rates for awake and asleep time. Parked',
+        'time (outside recorded drives) is split by lock state and by charging; each bucket reports',
+        'hours, hours per power state, kWh delivered, kWh change in the pack (SoC times capacity) and',
+        `average kW. A rate needs at least ${MIN_RATE_HOURS} h covered by battery samples and carries a bound`,
+        'from the 0.1 % SoC resolution. Time with no recorded lock state is its own unknown bucket;',
+        'lock changes are recorded only since lock recording was added. Parked stretches where the',
+        'odometer moved 2 km or more between drives (driving the recorder missed) are left out and',
+        'listed with their km. The place defaults to the one with the most parked hours; pass lat and',
+        'lon for another. Returns text plus structured data (answer, buckets, awake_buckets). For',
+        'charging sessions use show_charging; for live locks use rivian_get_vehicle_state.',
         RECORDED_READ_ONLY,
       ].join(' '),
       inputSchema: z.object({
@@ -527,8 +537,9 @@ export function registerTools(server: McpServer, env: Env): void {
         ? `Periods stop at ${MAX_PARKED_DAYS} days; this one starts ${utcIso(from).slice(0, 10)}.\n`
         : ''
       const round3 = (n: number) => Number(n.toFixed(3))
+      const answer = parkedAnswer(result)
       return {
-        ...text(notice + describeParked(result, label)),
+        ...text(notice + describeParked(result, label, answer)),
         structuredContent: {
           vehicle_id: vehicleId,
           from: utcIso(from),
@@ -554,24 +565,76 @@ export function registerTools(server: McpServer, env: Env): void {
           lock_events: result.lockEvents,
           comparable: canCompare(result),
           min_rate_hours: MIN_RATE_HOURS,
+          answer: answerJson(answer),
           buckets: result.buckets.map((b) => ({
             lock: b.lock,
             charging: b.charging,
-            hours: b.hours,
             power_hours: b.powerHours,
-            delivered_kwh: b.deliveredKwh,
-            pack_kwh: b.packKwh,
-            pack_hours: b.packHours,
-            delivered_kw: b.deliveredKw,
-            pack_kw: b.packKw,
-            overhead_kw: b.overheadKw,
-            drain_kw: b.drainKw,
-            pack_error_kw: b.packErrorKw,
+            ...rateJson(b),
+          })),
+          awake_buckets: result.awakeBuckets.map((b) => ({
+            state: b.state,
+            charging: b.charging,
+            ...rateJson(b),
           })),
         },
       }
     },
   )
+}
+
+function answerJson(a: ParkedAnswer) {
+  const r = (x: Rate | null) => x && { kw: x.kw, error_kw: x.errorKw, hours: x.hours }
+  const d = (x: Difference | null) =>
+    x && {
+      kw: x.kw,
+      error_kw: x.errorKw,
+      measurable: x.measurable,
+      kwh_per_12h: x.kwhPer12h,
+      kwh_per_day: x.kwhPerDay,
+    }
+  return {
+    status: a.status,
+    text: a.lines.join('\n'),
+    comparisons: a.comparisons.map((c) => ({
+      charging: c.charging,
+      metric: c.metric,
+      kind: c.kind,
+      locked: r(c.locked),
+      unlocked: r(c.unlocked),
+      baseline: r(c.baseline),
+      difference: d(c.difference),
+      more_hours: c.moreHours && { hours: c.moreHours.hours, bound_kw: c.moreHours.boundKw },
+    })),
+    missing: a.missing.map((m) => ({
+      lock: m.lock,
+      charging: m.charging,
+      hours: m.hours,
+      needed_hours: m.neededHours,
+    })),
+    power_shares: a.shares,
+    awake: a.awake.map((c) => ({
+      charging: c.charging,
+      metric: c.metric,
+      awake: r(c.awake),
+      asleep: r(c.asleep),
+      difference: d(c.difference),
+    })),
+  }
+}
+
+function rateJson(b: RateFields) {
+  return {
+    hours: b.hours,
+    delivered_kwh: b.deliveredKwh,
+    pack_kwh: b.packKwh,
+    pack_hours: b.packHours,
+    delivered_kw: b.deliveredKw,
+    pack_kw: b.packKw,
+    overhead_kw: b.overheadKw,
+    drain_kw: b.drainKw,
+    pack_error_kw: b.packErrorKw,
+  }
 }
 
 function parkedDrive(r: DriveRow): ParkedDrive {

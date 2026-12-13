@@ -112,7 +112,8 @@ Close code 4420 reconnects after 2 seconds. Codes 4401 and 4403, the close reaso
 | Module                       | Responsibility                                                                                      |
 | ---------------------------- | --------------------------------------------------------------------------------------------------- |
 | `mcp.ts`                     | Shared queries, `recorder_status`, `list_drives`, `get_drive`, `export_drive`, `get_parked_energy`. |
-| `parked.ts`                  | Split parked time by lock state and charging; delivered, pack and drain kW per bucket. Pure.        |
+| `parked.ts`                  | Split parked time by lock or awake state and charging; delivered, pack and drain kW. Pure.          |
+| `parked-answer.ts`           | Answer locked against unlocked from the buckets and write the tool text. Pure.                      |
 | `gaps.ts`                    | Find recording gaps: silences from power markers, odometer jumps between drives. Pure.              |
 | `enrich.ts`                  | Add places, energy and elevation to drive rows using `geocode.ts` and `battery.ts`.                 |
 | `export.ts`                  | Build `roadbook.drive/1`, GeoJSON and GPX. The schema is in [docs/roadbook.md](docs/roadbook.md).   |

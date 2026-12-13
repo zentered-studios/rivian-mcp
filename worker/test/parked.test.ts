@@ -3,14 +3,13 @@ import { test } from 'node:test'
 import {
   type BreakdownSample,
   CHARGE_GAP_MS,
-  canCompare,
   chargingRuns,
-  describeParked,
   type ParkedDrive,
   type ParkedInput,
   parkedEnergy,
   parkedIntervals,
 } from '../src/parked.ts'
+import { canCompare, describeParked } from '../src/parked-answer.ts'
 import type { BatterySample } from '../src/stats.ts'
 
 const H = 3_600_000
@@ -153,6 +152,8 @@ test('parked energy splits garage time by lock state and charging', () => {
     },
   ])
   assert.equal(canCompare(result), true)
+  // 0.1 % of 140 kWh.
+  assert.equal(result.stepKwh, 0.14)
 })
 
 test('a battery interval that spans a drive or a lock change is left out', () => {
@@ -204,6 +205,50 @@ test('hours per power state are reported inside each bucket', () => {
   const result = parkedEnergy(input)
   assert.deepEqual(result.buckets[0].powerHours, { sleep: 29 })
   assert.deepEqual(result.buckets[1].powerHours, { ready: 6 })
+})
+
+test('awake and asleep time get their own rates, across lock states', () => {
+  const input = scenario()
+  input.power = [
+    { ts: -1 * H, value: 'sleep' },
+    { ts: 2 * H, value: 'ready' },
+    { ts: 8 * H, value: 'standby' },
+  ]
+  const result = parkedEnergy(input)
+  assert.deepEqual(result.awakeBuckets, [
+    {
+      state: 'awake',
+      charging: true,
+      hours: 6,
+      deliveredKwh: 7.56,
+      packKwh: 6.3,
+      packHours: 6,
+      deliveredKw: 1.26,
+      packKw: 1.05,
+      overheadKw: 0.21,
+      drainKw: null,
+      packErrorKw: 0.023,
+    },
+    {
+      state: 'asleep',
+      charging: false,
+      hours: 31,
+      // 0-2 h, 8-20 h (the lock changes at 10 h and 12 h do not break it) and 32-47 h.
+      deliveredKwh: null,
+      packKwh: -1.68,
+      packHours: 29,
+      deliveredKw: null,
+      packKw: -0.058,
+      overheadKw: null,
+      drainKw: 0.058,
+      // Three unbroken runs, one 0.14 kWh step each, over 29 h.
+      packErrorKw: 0.014,
+    },
+  ])
+})
+
+test('time with an unknown power state gets no awake or asleep rate', () => {
+  assert.deepEqual(parkedEnergy(scenario()).awakeBuckets, [])
 })
 
 test('delivered energy survives a counter reset between sessions', () => {
@@ -373,6 +418,77 @@ test('describeParked reports the rates per bucket', () => {
   assert.match(text, /Unlocked, not charging: 2\.0 h/)
   assert.match(text, /drain 0\.140 kW \+\/- 0\.070 kW/)
   assert.match(text, /Other places: 40\.100, -105\.100 9\.0 h\./)
+})
+
+test('a lock that begins during a drive applies after the drive, not before it', () => {
+  // The doors lock themselves while driving: unlocked at the garage, locked mid-drive.
+  const result = parkedEnergy({
+    from: 0,
+    to: 24 * H,
+    drives: [drive(10 * H, 11 * H, GARAGE, GARAGE)],
+    lock: [
+      { ts: -1 * H, value: 'unlocked' },
+      { ts: 10.5 * H, value: 'locked' },
+    ],
+    power: [],
+    battery: [soc(0, 60), soc(10 * H, 59.5), soc(11 * H, 58), soc(24 * H, 57.5)],
+    breakdown: [],
+  })
+  assert.deepEqual(
+    result.buckets.map((b) => [b.lock, b.charging, b.hours, b.packHours]),
+    [
+      ['locked', false, 13, 13],
+      ['unlocked', false, 10, 10],
+    ],
+  )
+})
+
+test('a lock seconds before the recorded drive start counts as parked locked time', () => {
+  // Seen on 2026-12-13: power go, the doors lock 44 s later, and the drive starts 44 s after
+  // that. The recorder starts a drive when the car moves, so those seconds are parked time.
+  const start = 10 * H
+  const result = parkedEnergy({
+    from: 0,
+    to: 24 * H,
+    drives: [drive(start, 11 * H, GARAGE, OFFICE)],
+    lock: [
+      { ts: -1 * H, value: 'unlocked' },
+      { ts: start - 44_000, value: 'locked' },
+    ],
+    power: [
+      { ts: -1 * H, value: 'ready' },
+      { ts: start - 88_000, value: 'go' },
+    ],
+    battery: [],
+    breakdown: [],
+    place: { ...GARAGE, radiusM: 150 },
+  })
+  const locked = result.buckets.find((b) => b.lock === 'locked')
+  assert.equal(locked?.hours, 0.01)
+  assert.deepEqual(locked?.powerHours, { go: 0.01 })
+})
+
+test('describeParked opens with the answer, after the period and place lines', () => {
+  const text = describeParked(parkedEnergy(scenario()), () => null)
+  const lines = text.split('\n')
+  assert.match(lines[0], /^Parked energy 1970-01-01 to 1970-01-03 \(UTC\)\.$/)
+  assert.match(lines[1], /^Place: /)
+  assert.match(lines[2], /^37\.0 h parked there;/)
+  assert.equal(lines[3], '')
+  assert.equal(lines[4], 'Answer')
+  // Not charging: 0.140 kW unlocked against 0.052 kW locked, bounds 0.070 and 0.021.
+  assert.equal(
+    lines[5],
+    'Charging: only locked has a rate, overhead 0.210 kW +/- 0.023 kW over 6.0 h. No baseline: time with no lock record has no rate while charging either.',
+  )
+  assert.equal(
+    lines[6],
+    'Not charging: no measurable difference yet. Unlocked minus locked is 0.088 kW, within +/- 0.091 kW.',
+  )
+  const at = (pattern: RegExp) => lines.findIndex((l) => pattern.test(l))
+  assert.ok(at(/^Other places:/) > at(/^Answer$/))
+  assert.ok(at(/^Details by lock state and charging:$/) > at(/^Other places:/))
+  assert.doesNotMatch(text, /Not enough lock data/)
 })
 
 test('time after an unknown marker is unknown, not the last lock state', () => {
