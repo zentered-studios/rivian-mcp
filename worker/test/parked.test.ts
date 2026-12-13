@@ -374,3 +374,38 @@ test('describeParked reports the rates per bucket', () => {
   assert.match(text, /drain 0\.140 kW \+\/- 0\.070 kW/)
   assert.match(text, /Other places: 40\.100, -105\.100 9\.0 h\./)
 })
+
+test('time after an unknown marker is unknown, not the last lock state', () => {
+  const DAY = 24 * H
+  const dec1 = Date.UTC(2026, 11, 1)
+  const at = (days: number) => dec1 + days * DAY
+  const result = parkedEnergy({
+    from: at(0),
+    to: at(10),
+    drives: [],
+    // Locked on Dec 1, lock recording stops on Dec 2, the car sits unlocked Dec 3-10.
+    lock: [
+      { ts: at(0), value: 'locked' },
+      { ts: at(1), value: 'unknown' },
+    ],
+    power: [
+      { ts: at(0), value: 'sleep' },
+      { ts: at(1), value: 'unknown' },
+    ],
+    battery: [soc(at(0), 60), soc(at(0.5), 59.9), soc(at(2), 59), soc(at(9), 58)],
+    breakdown: [],
+  })
+  assert.deepEqual(
+    result.buckets.map((b) => [b.lock, b.charging, b.hours, b.powerHours, b.packHours]),
+    [
+      ['locked', false, 24, { sleep: 24 }, 12],
+      // Day 0.5 to day 2 spans the marker and is left out; day 2 to day 9 is unknown.
+      ['unknown', false, 216, { unknown: 216 }, 168],
+    ],
+  )
+  assert.equal(result.lockEvents, 1)
+  assert.match(
+    describeParked(result, () => null),
+    /Unknown lock state, not charging: 216\.0 h \(power: unknown 216\.0 h\)\n {2}Lock state was not recorded for this time\./,
+  )
+})

@@ -7,6 +7,8 @@ import { DOORS, type Door, type VehicleStateData } from './vehicle-state.ts'
 
 export type LockState = 'locked' | 'unlocked'
 export type StateKind = 'lock' | 'power'
+/** Event value for time the recorder does not know the state: outages, sign-outs, GPS only. */
+export const UNKNOWN = 'unknown'
 
 export interface StateEvent {
   /** Unix epoch ms, from the vehicle. */
@@ -53,6 +55,27 @@ export function vehicleLock(doors: DoorLocks): { ts: number; value: LockState } 
   const ts = Math.max(...known.map((d) => d.ts))
   if (known.some((d) => d.value === 'unlocked')) return { ts, value: 'unlocked' }
   return known.length === DOORS.length ? { ts, value: 'locked' } : null
+}
+
+/**
+ * The row to write for `next`, or null. `unknown` marks time the recorder stopped knowing the
+ * state: it needs a known value before it, and it always lands after that row. The first value
+ * after a marker was true when it arrived, so it is stored at the later of its own timestamp
+ * and `receivedAt`; its own timestamp is the last change and can be older than the marker.
+ * Other values follow `isNewEvent`.
+ */
+export function eventToStore(
+  last: StateEvent | null,
+  next: StateEvent,
+  receivedAt: number,
+): StateEvent | null {
+  if (next.value === UNKNOWN) {
+    if (last === null || last.value === UNKNOWN) return null
+    return { ts: Math.max(next.ts, last.ts + 1), value: UNKNOWN }
+  }
+  const ts = last?.value === UNKNOWN ? Math.max(next.ts, receivedAt, last.ts + 1) : next.ts
+  const event = { ts, value: next.value }
+  return isNewEvent(last, event) ? event : null
 }
 
 /** True when `next` is a change to store: a new value, newer than the last stored row. */

@@ -772,3 +772,107 @@ test('a failed lock event write does not stop GPS recording and is retried', asy
   await t.doors([null, null, null, null], 7_000)
   assert.deepEqual(t.events(), [['lock', 1_000, 'locked']])
 })
+
+/** Locked doors and sleep power at `now`, with the vehicle's own timestamps at 1 s. */
+async function knownState(t: Awaited<ReturnType<typeof setup>>, now: number) {
+  mock.method(Date, 'now', () => now)
+  await t.doors(LOCKED, 1_000)
+  await t.power(SLEEP, 1_000)
+  mock.restoreAll()
+}
+const at = (now: number) => mock.method(Date, 'now', () => now)
+const MINUTE = 60_000
+
+test('a lock fallback writes an unknown lock marker and the next value lands after it', async () => {
+  const t = await setup()
+  await knownState(t, 10_000)
+  at(15_000)
+  await t.send({ type: 'connection_ack' })
+  mock.restoreAll()
+  at(20_000)
+  await t.send({ id: 'state:v', type: 'error', payload: TRANSIENT })
+  assert.equal((await t.recorder.status()).vehicleStates[0].lock, null)
+  // The retry replays the doors with their old timestamp: stored at receipt, after the marker.
+  await t.send({ type: 'connection_ack' })
+  mock.restoreAll()
+  at(30_000)
+  await t.doors(LOCKED, 1_000)
+  assert.deepEqual(t.events(), [
+    ['lock', 1_000, 'locked'],
+    ['lock', 20_000, 'unknown'],
+    ['lock', 30_000, 'locked'],
+    ['power', 1_000, 'sleep'],
+  ])
+})
+
+test('clearing the session writes unknown markers at the last message time', async () => {
+  const t = await setup()
+  await knownState(t, 10_000)
+  at(50_000)
+  await t.internals.onClose(t.internals.ws, 4401, 'Expired')
+  assert.deepEqual(t.events(), [
+    ['lock', 1_000, 'locked'],
+    ['lock', 10_000, 'unknown'],
+    ['power', 1_000, 'sleep'],
+    ['power', 10_000, 'unknown'],
+  ])
+})
+
+test('a reconnect after a long silence writes one marker per kind at the last message time', async () => {
+  const t = await setup()
+  await knownState(t, 10_000)
+  at(10_000 + 11 * MINUTE)
+  await t.send({ type: 'connection_ack' })
+  await t.send({ type: 'connection_ack' })
+  assert.deepEqual(t.events(), [
+    ['lock', 1_000, 'locked'],
+    ['lock', 10_000, 'unknown'],
+    ['power', 1_000, 'sleep'],
+    ['power', 10_000, 'unknown'],
+  ])
+  // The replay after the marker is known true at receipt.
+  await t.doors(LOCKED, 1_000)
+  await t.power(SLEEP, 1_000)
+  assert.deepEqual(t.events(), [
+    ['lock', 1_000, 'locked'],
+    ['lock', 10_000, 'unknown'],
+    ['lock', 10_000 + 11 * MINUTE, 'locked'],
+    ['power', 1_000, 'sleep'],
+    ['power', 10_000, 'unknown'],
+    ['power', 10_000 + 11 * MINUTE, 'sleep'],
+  ])
+})
+
+test('the normal reconnect every few minutes writes no marker and no row', async () => {
+  const t = await setup()
+  await knownState(t, 10_000)
+  at(10_000 + 3 * MINUTE)
+  await t.send({ type: 'connection_ack' })
+  await t.doors(LOCKED, 1_000)
+  await t.power(SLEEP, 1_000)
+  assert.deepEqual(t.events(), [
+    ['lock', 1_000, 'locked'],
+    ['power', 1_000, 'sleep'],
+  ])
+})
+
+test('after an eviction the persisted message time finds the gap', async () => {
+  const t = await setup()
+  await knownState(t, 10_000)
+  assert.equal(t.storage.data.has('lastMessageAt'), false, 'no write per message')
+  at(15_000)
+  await t.internals.alarm()
+  assert.equal(t.storage.data.get('lastMessageAt'), 10_000)
+  mock.restoreAll()
+  const restarted = new Recorder(t.ctx as never, t.env as never) as unknown as Internals
+  const socket = { send() {} }
+  restarted.ws = socket
+  at(10_000 + 20 * MINUTE)
+  await restarted.onMessage(socket, [VEHICLE], JSON.stringify({ type: 'connection_ack' }))
+  assert.deepEqual(t.events(), [
+    ['lock', 1_000, 'locked'],
+    ['lock', 10_000, 'unknown'],
+    ['power', 1_000, 'sleep'],
+    ['power', 10_000, 'unknown'],
+  ])
+})

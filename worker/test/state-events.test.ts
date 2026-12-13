@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   type DoorLocks,
+  eventToStore,
   hasDoorValue,
   isNewEvent,
   mergeDoorLocks,
@@ -75,4 +76,41 @@ test('hasDoorValue is true only for a locked or unlocked door value', () => {
   assert.equal(hasDoorValue({ doorFrontLeftLocked: null, gnssLocation: null }), false)
   assert.equal(hasDoorValue({ doorRearLeftLocked: field('signal_not_available', 1) }), false)
   assert.equal(hasDoorValue({ doorRearLeftLocked: field('unlocked', 1) }), true)
+})
+
+test('eventToStore writes an unknown marker only after a known value', () => {
+  assert.equal(eventToStore(null, { ts: 5, value: 'unknown' }, 9), null)
+  assert.equal(eventToStore({ ts: 1, value: 'unknown' }, { ts: 5, value: 'unknown' }, 9), null)
+  assert.deepEqual(eventToStore({ ts: 1, value: 'locked' }, { ts: 5, value: 'unknown' }, 9), {
+    ts: 5,
+    value: 'unknown',
+  })
+  // A marker always lands after the row it ends.
+  assert.deepEqual(eventToStore({ ts: 8, value: 'locked' }, { ts: 5, value: 'unknown' }, 9), {
+    ts: 9,
+    value: 'unknown',
+  })
+})
+
+test('eventToStore puts the first value after a marker at its receipt time', () => {
+  const marker = { ts: 100, value: 'unknown' }
+  assert.deepEqual(eventToStore(marker, { ts: 40, value: 'locked' }, 150), {
+    ts: 150,
+    value: 'locked',
+  })
+  assert.deepEqual(eventToStore(marker, { ts: 200, value: 'locked' }, 150), {
+    ts: 200,
+    value: 'locked',
+  })
+})
+
+test('eventToStore keeps change-only writes for known values', () => {
+  const last = { ts: 10, value: 'locked' }
+  assert.equal(eventToStore(last, { ts: 20, value: 'locked' }, 30), null)
+  assert.equal(eventToStore(last, { ts: 5, value: 'unlocked' }, 30), null)
+  assert.deepEqual(eventToStore(last, { ts: 20, value: 'unlocked' }, 30), {
+    ts: 20,
+    value: 'unlocked',
+  })
+  assert.deepEqual(eventToStore(null, { ts: 20, value: 'locked' }, 30), { ts: 20, value: 'locked' })
 })

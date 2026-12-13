@@ -5,18 +5,21 @@
 // power above 0 and no gap over CHARGE_GAP_MS. Each segment takes the place where the
 // previous drive ended. A stretch where the odometer moved by UNRECORDED_KM or more between
 // two drives hides driving the recorder missed, so it is left out of every bucket.
+// The recorder writes an `unknown` lock or power event when it stops knowing the state
+// (outage, sign-out, GPS-only fallback). Time after one counts as unknown, like time before
+// the first event, until the next known value.
 //
-// Delivered energy sums the increases of the session counter `totalKwh` above its highest
-// value so far in the run. The counter jitters 0.1 kWh backward mid-session; only a drop of
-// more than RESET_DROP_KWH is a new session, which adds its value from zero. Pack energy is SoC times pack capacity. SoC has a resolution of 0.1 % (about
-// 0.14 kWh on a 139 kWh pack) and arrives every 2-10 minutes while charging, hours apart while
-// asleep, so a pack figure uses whole intervals between two battery samples. An interval
-// counts only when one bucket and one parked stretch cover it completely; one that spans a
-// drive or a change of lock or charging state is left out.
+// Delivered energy sums the increases of the session counter `totalKwh` above its highest value so
+// far in the run. The counter jitters 0.1 kWh backward mid-session; only a drop of more than
+// RESET_DROP_KWH is a new session, which adds its value from zero. Pack energy is SoC times pack
+// capacity. SoC has a resolution of 0.1 % (about 0.14 kWh on a 139 kWh pack) and arrives every 2-10
+// minutes while charging, hours apart while asleep, so a pack figure uses whole intervals between
+// two battery samples. An interval counts only when one bucket and one parked stretch cover it
+// completely; one that spans a drive or a change of lock or charging state is left out.
 
 import { distanceM } from './drive.ts'
 import type { PowerState } from './parallax.ts'
-import type { StateEvent } from './state-events.ts'
+import { type StateEvent, UNKNOWN } from './state-events.ts'
 import { type BatterySample, MIN_DRIVE_M, round } from './stats.ts'
 
 /** Charge breakdown samples arrive about once a minute; a longer gap ends the charging run. */
@@ -134,7 +137,7 @@ export interface ParkedEnergy {
   /** Stretches left out of every bucket because the odometer moved; see UNRECORDED_KM. */
   unrecorded: UnrecordedGap[]
   unrecordedHours: number
-  /** Lock events inside the period. */
+  /** Known lock values (locked or unlocked) recorded inside the period. */
   lockEvents: number
   buckets: ParkedBucket[]
 }
@@ -279,7 +282,7 @@ export function parkedEnergy(input: ParkedInput): ParkedEnergy {
       unrecorded.reduce((sum, g) => sum + (g.to - g.from) / HOUR_MS, 0),
       2,
     ),
-    lockEvents: input.lock.filter((e) => e.ts >= from && e.ts <= to).length,
+    lockEvents: input.lock.filter((e) => e.ts >= from && e.ts <= to && e.value !== UNKNOWN).length,
     buckets,
   }
 }
@@ -562,6 +565,7 @@ export function describeParked(
       '',
       `${LOCK_NAMES[b.lock]}, ${b.charging ? 'charging' : 'not charging'}: ${h(b.hours)} (power: ${power})`,
     )
+    if (b.lock === 'unknown') lines.push('  Lock state was not recorded for this time.')
     const error = b.packErrorKw === null ? '' : ` +/- ${kw(b.packErrorKw)}`
     const pack = `${b.packKwh.toFixed(2)} kWh over ${h(b.packHours)} covered by battery samples`
     if (b.charging) {
