@@ -1,4 +1,3 @@
-import { stripVTControlCharacters } from 'node:util'
 import type {
   ChargingSchedule,
   DriversAndKeys,
@@ -567,9 +566,12 @@ export function formatVehicleState(input: VehicleState | null | undefined) {
   return out || c.yellow('The vehicle returned no readings. It may be asleep or offline.')
 }
 
+/** SGR color codes, as chalk writes them. Local, so the Worker bundle needs no node:util. */
+const ANSI_COLOR = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g')
+
 // A header followed by a blank line or the end has no rows
 function dropEmptySections(lines: (string | null)[]) {
-  const isHeader = (l: string | null) => l !== null && /^\S.* ━+$/.test(stripVTControlCharacters(l))
+  const isHeader = (l: string | null) => l !== null && /^\S.* ━+$/.test(l.replace(ANSI_COLOR, ''))
   return lines.filter((l, i) => !(isHeader(l) && (lines[i + 1] === '' || i === lines.length - 1)))
 }
 
