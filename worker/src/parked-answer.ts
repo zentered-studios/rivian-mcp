@@ -20,6 +20,13 @@ import {
   SOC_STEP_PCT,
 } from './parked.ts'
 
+/**
+ * Buckets under this many hours fold into one line of the details, and power entries that round
+ * to 0.0 h are not printed. Six minutes is under one battery sample interval while asleep, too
+ * short for any pack figure. The structured data keeps every bucket.
+ */
+export const MIN_TEXT_HOURS = 0.1
+
 const LOCK_NAMES: Record<LockBucket, string> = {
   locked: 'Locked',
   unlocked: 'Unlocked',
@@ -452,16 +459,18 @@ export function describeParked(
   }
 
   if (lines.at(-1) !== '') lines.push('')
+  const listed = result.buckets.filter((b) => b.hours >= MIN_TEXT_HOURS)
+  const folded = result.buckets.filter((b) => b.hours < MIN_TEXT_HOURS)
   if (result.buckets.length === 0) lines.push('No parked time in this period.')
   else lines.push('Details by lock state and charging:')
-  for (const [i, b] of result.buckets.entries()) {
+  for (const [i, b] of listed.entries()) {
     const power = POWER_ORDER.flatMap((p) => {
       const hours = b.powerHours[p]
-      return hours ? [`${p} ${h(hours)}`] : []
+      return hours !== undefined && h(hours) !== h(0) ? [`${p} ${h(hours)}`] : []
     }).join(', ')
     if (i > 0) lines.push('')
     lines.push(
-      `${LOCK_NAMES[b.lock]}, ${b.charging ? 'charging' : 'not charging'}: ${h(b.hours)} (power: ${power})`,
+      `${LOCK_NAMES[b.lock]}, ${state(b.charging)}: ${h(b.hours)}${power ? ` (power: ${power})` : ''}`,
     )
     if (b.lock === 'unknown') lines.push('  Lock state was not recorded for this time.')
     const error = b.packErrorKw === null ? '' : ` +/- ${kw(b.packErrorKw)}`
@@ -476,6 +485,12 @@ export function describeParked(
         b.drainKw === null ? ', too little for a rate' : `: drain ${kw(b.drainKw)}${error}`
       lines.push(`  Pack ${pack}${drain}.`)
     }
+  }
+  if (folded.length > 0) {
+    const name = (b: ParkedBucket) =>
+      `${LOCK_NAMES[b.lock].toLowerCase()}, ${state(b.charging)} ${b.hours.toFixed(2)} h`
+    if (listed.length > 0) lines.push('')
+    lines.push(`Under ${MIN_TEXT_HOURS} h each, not listed: ${folded.map(name).join('; ')}.`)
   }
   lines.push(
     '',

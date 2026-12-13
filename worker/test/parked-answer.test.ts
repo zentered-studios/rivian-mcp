@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { AwakeBucket, LockBucket, ParkedBucket, ParkedEnergy } from '../src/parked.ts'
-import { parkedAnswer } from '../src/parked-answer.ts'
+import { describeParked, MIN_TEXT_HOURS, parkedAnswer } from '../src/parked-answer.ts'
 
 const DAY = 24 * 3_600_000
 
@@ -317,4 +317,25 @@ test('the side without an awake or asleep rate shows its covered hours', () => {
     lines,
     /\n {2}Not charging: awake drain 0\.080 kW \+\/- 0\.020 kW over 28\.0 h\. Asleep: 1\.5 h covered by battery samples, 2 h needed\./,
   )
+})
+
+test('the details fold buckets under 0.1 h into one line and drop 0.0 h power entries', () => {
+  assert.equal(MIN_TEXT_HOURS, 0.1)
+  const e = energy([
+    unrated('locked', false, 0.02, 0, { go: 0.02 }),
+    unrated('unlocked', false, 0.08, 0, { ready: 0.07, go: 0.01 }),
+    rated('unlocked', true, 0.314, 0.015, 18.3, { ready: 18.29, go: 0.01 }),
+    rated('unknown', false, 0.028, 0.031, 49.6, { ready: 0.04, unknown: 49.56 }),
+  ])
+  const text = describeParked(e, () => null)
+  const details = text.slice(text.indexOf('Details by lock state and charging:'))
+  assert.doesNotMatch(details, /^(Locked|Unlocked), not charging:/m)
+  assert.match(details, /^Unlocked, charging: 18\.3 h \(power: ready 18\.3 h\)$/m)
+  assert.match(details, /^Unknown lock state, not charging: 49\.6 h \(power: unknown 49\.6 h\)$/m)
+  assert.match(
+    details,
+    /\nUnder 0\.1 h each, not listed: locked, not charging 0\.02 h; unlocked, not charging 0\.08 h\.\n/,
+  )
+  // The structured buckets keep them.
+  assert.equal(e.buckets.length, 4)
 })
