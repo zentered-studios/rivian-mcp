@@ -560,10 +560,11 @@ export function formatVehicleState(input: VehicleState | null | undefined) {
     lines.push(...remaining)
   }
 
-  return dropEmptySections(lines)
+  const out = dropEmptySections(lines)
     .filter((l) => l !== null)
     .join('\n')
     .trim()
+  return out || c.yellow('The vehicle returned no readings. It may be asleep or offline.')
 }
 
 // A header followed by a blank line or the end has no rows

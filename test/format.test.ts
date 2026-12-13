@@ -10,6 +10,7 @@ import {
   formatUserInfo,
   formatVehicleState,
 } from '../src/format.ts'
+import type { VehicleState } from '../src/rivian-api.ts'
 import {
   chargingSchedule,
   chargingSession,
@@ -492,7 +493,15 @@ describe('null state values', () => {
   test('does not print a section header without rows', () => {
     const out = strip(formatVehicleState({ batteryLevel: nul, distanceToEmpty: nul }))
     assert.doesNotMatch(out, /Battery & Range|Other/)
-    assert.equal(out, '')
+  })
+
+  test('says so when the vehicle returns no readings', () => {
+    for (const state of [{}, { batteryLevel: nul, distanceToEmpty: nul }] as VehicleState[]) {
+      const out = strip(formatVehicleState(state))
+      assert.match(out, /no readings/)
+      assert.match(out, /asleep or offline/)
+      assert.doesNotMatch(out, /expired/)
+    }
   })
 
   test('keeps the header when a row exists', () => {
