@@ -137,3 +137,21 @@ test('getUserInfo requests build configuration and assembly date', async () => {
     assert.match(capturedQuery, new RegExp(`${option} \\{ optionId optionName \\}`), option)
   }
 })
+
+test('getUserInfo requests no field that nothing reads or the reference confirms', async () => {
+  await getUserInfo(session)
+  for (const field of [
+    'roles',
+    'state',
+    'createdAt',
+    'updatedAt',
+    'vas',
+    'vasVehicleId',
+    'vehiclePublicKey',
+    'expectedBuildDate',
+    'plannedBuildDate',
+    'registrationChannels',
+  ]) {
+    assert.doesNotMatch(capturedQuery, new RegExp(`\\b${field}\\b`), field)
+  }
+})

@@ -333,11 +333,6 @@ export async function getUserInfo(session: Session): Promise<UserInfo> {
       id
       vin
       name
-      roles
-      state
-      createdAt
-      updatedAt
-      vas { __typename vasVehicleId vehiclePublicKey }
       vehicle {
         __typename
         id
@@ -345,8 +340,6 @@ export async function getUserInfo(session: Session): Promise<UserInfo> {
         modelYear
         make
         model
-        expectedBuildDate
-        plannedBuildDate
         actualGeneralAssemblyDate
         mobileConfiguration {
           trimOption { optionId optionName }
@@ -363,7 +356,6 @@ export async function getUserInfo(session: Session): Promise<UserInfo> {
         }
       }
     }
-    registrationChannels { type }
   }
 }`,
     variables: null,
