@@ -146,6 +146,19 @@ test('chargeSessions splits on a gap and drops small rises', () => {
   assert.equal(sessions[0].socEndPct, 42)
 })
 
+test('chargeSessions keeps a slow charge whose SoC steps arrive over 20 minutes apart', () => {
+  // 2026-12-13: 1.4 kW charge, battery state only on SoC change, x.5 skipped (x.4 to x.6).
+  const min = 60_000
+  const samples = []
+  for (let i = 0; i <= 15; i++) {
+    samples.push(at(i * 23 * min, 50.4 + i * 0.2))
+  }
+  const sessions = chargeSessions(samples)
+  assert.equal(sessions.length, 1)
+  assert.equal(sessions[0].startedAt, 0)
+  assert.equal(sessions[0].endedAt, 15 * 23 * min)
+})
+
 test('isNoise drops short drives and drives that never closed', () => {
   assert.equal(isNoise(MIN_DRIVE_M - 1, 60_000), true)
   // 2026-10-09: 1.4 mi of parked GPS drift over 14 h 11 min.
