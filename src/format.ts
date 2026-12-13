@@ -699,7 +699,7 @@ export function formatChargingHistory(sessions: HistoryRow[] | null | undefined,
 
     let cost = '-'
     if (s.paidTotal != null && s.paidTotal > 0) {
-      const currency = s.currencyCode === 'USD' ? '$' : `${s.currencyCode} `
+      const currency = s.currencyCode === 'USD' ? '$' : s.currencyCode ? `${s.currencyCode} ` : ''
       cost = `${currency}${s.paidTotal.toFixed(2)}`
     } else if (s.paidTotal === 0) {
       cost = c.green('Free')
@@ -730,6 +730,13 @@ export function formatChargingHistory(sessions: HistoryRow[] | null | undefined,
     .trim()
 }
 
+function formatMinutes(total: number) {
+  const hours = Math.floor(total / 60)
+  const mins = Math.round(total % 60)
+  if (!hours) return `${mins}m`
+  return mins ? `${hours}h ${mins}m` : `${hours}h`
+}
+
 export function formatChargingSchedule(data: ChargingSchedule | null | undefined) {
   const schedules = data?.chargingSchedules
   if (!schedules?.length) return c.dim('No charging schedules configured.')
@@ -751,7 +758,7 @@ export function formatChargingSchedule(data: ChargingSchedule | null | undefined
 
     const enabled = s.enabled ? c.green('●') : c.red('●')
     lines.push(
-      `  ${enabled} ${c.bold(`${fmt(startHour, startMin)} – ${fmt(endHour, endMin)}`)} ${c.dim(`(${s.duration / 60}h)`)}`,
+      `  ${enabled} ${c.bold(`${fmt(startHour, startMin)} – ${fmt(endHour, endMin)}`)} ${c.dim(`(${formatMinutes(s.duration)})`)}`,
     )
     lines.push(kv('Amperage', s.amperage, 'A'))
     if (s.weekDays?.length) lines.push(kv('Days', s.weekDays.join(', ')))
@@ -763,6 +770,15 @@ export function formatChargingSchedule(data: ChargingSchedule | null | undefined
     .filter((l) => l !== null)
     .join('\n')
     .trim()
+}
+
+type InvitedUser = NonNullable<DriversAndKeys['invitedUsers']>[number]
+
+// The query selects roles and devices only on ProvisionedUser, so they tell the two apart
+function isProvisioned(user: InvitedUser) {
+  const typename = (user as { __typename?: string }).__typename
+  if (typename) return typename === 'ProvisionedUser'
+  return user.roles !== undefined || user.devices !== undefined
 }
 
 export function formatDriversAndKeys(data: DriversAndKeys | null | undefined) {
@@ -779,8 +795,10 @@ export function formatDriversAndKeys(data: DriversAndKeys | null | undefined) {
 
   lines.push('')
   for (const user of data.invitedUsers) {
-    if (user.firstName) {
-      lines.push(`  ${c.bold(`${user.firstName} ${user.lastName}`)} ${c.dim(`(${user.email})`)}`)
+    if (isProvisioned(user)) {
+      const name = [user.firstName, user.lastName].filter(Boolean).join(' ')
+      const email = c.dim(`(${user.email})`)
+      lines.push(`  ${name ? `${c.bold(name)} ${email}` : `${c.bold(user.email)}`}`)
       if (user.roles?.length) lines.push(kv('Roles', user.roles.join(', ')))
 
       if (user.devices?.length) {
@@ -792,7 +810,8 @@ export function formatDriversAndKeys(data: DriversAndKeys | null | undefined) {
         }
       }
     } else {
-      lines.push(`  ${c.dim('○')} ${user.email} ${c.dim(`(invited, ${user.status})`)}`)
+      const note = user.status ? `invited, ${user.status}` : 'invited'
+      lines.push(`  ${c.dim('○')} ${user.email} ${c.dim(`(${note})`)}`)
     }
     lines.push('')
   }

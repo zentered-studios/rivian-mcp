@@ -352,9 +352,7 @@ export const driversAndKeys = {
       firstName: null,
       lastName: null,
       email: 'guest@example.com',
-      roles: [],
       status: 'pending',
-      devices: [],
     },
   ],
 }

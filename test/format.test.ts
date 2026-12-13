@@ -533,3 +533,88 @@ describe('empty results', () => {
     }
   }
 })
+
+describe('missing names and currency', () => {
+  const session = (paidTotal: number, currencyCode: string | null) => ({
+    ...chargingSessions[0],
+    paidTotal,
+    currencyCode,
+  })
+
+  test('charging history omits a null currency code', () => {
+    const out = strip(formatChargingHistory([session(5, null)]))
+    assert.doesNotMatch(out, /null/)
+    assert.match(out, /5\.00/)
+  })
+
+  test('charging history keeps USD as $ and other codes as a prefix', () => {
+    assert.match(strip(formatChargingHistory([session(5, 'USD')])), /\$5\.00/)
+    assert.match(strip(formatChargingHistory([session(5, 'EUR')])), /EUR 5\.00/)
+  })
+
+  test('a provisioned user without a first name is not shown as invited', () => {
+    const out = strip(
+      formatDriversAndKeys({
+        invitedUsers: [
+          {
+            __typename: 'ProvisionedUser',
+            firstName: null,
+            lastName: 'Rivera',
+            email: 'x@example.com',
+            roles: ['driver'],
+            devices: [],
+          },
+        ],
+      } as never),
+    )
+    assert.doesNotMatch(out, /undefined|null|invited/)
+    assert.match(out, /Rivera/)
+    assert.match(out, /x@example\.com/)
+    assert.match(out, /driver/)
+  })
+
+  test('a null last name does not print null', () => {
+    const out = strip(
+      formatDriversAndKeys({
+        invitedUsers: [{ firstName: 'Jo', lastName: null, email: 'jo@example.com', roles: [] }],
+      }),
+    )
+    assert.match(out, /Jo \(jo@example\.com\)/)
+    assert.doesNotMatch(out, /null/)
+  })
+
+  test('an unprovisioned user without a status prints no undefined', () => {
+    const out = strip(
+      formatDriversAndKeys({
+        invitedUsers: [{ __typename: 'UnprovisionedUser', email: 'g@example.com' }],
+      } as never),
+    )
+    assert.match(out, /g@example\.com \(invited\)/)
+    assert.doesNotMatch(out, /undefined|null/)
+  })
+
+  test('an unprovisioned user shows its status', () => {
+    const out = strip(
+      formatDriversAndKeys({
+        invitedUsers: [
+          { __typename: 'UnprovisionedUser', email: 'g@example.com', status: 'pending' },
+        ],
+      } as never),
+    )
+    assert.match(out, /invited, pending/)
+  })
+
+  test('schedule duration is shown in hours and minutes', () => {
+    const out = strip(
+      formatChargingSchedule({
+        chargingSchedules: [{ startTime: 60, duration: 100, amperage: 32, enabled: true }],
+      }),
+    )
+    assert.match(out, /\(1h 40m\)/)
+    assert.doesNotMatch(out, /1\.666/)
+  })
+
+  test('schedule duration drops zero minutes', () => {
+    assert.match(strip(formatChargingSchedule(chargingSchedule)), /\(8h\)/)
+  })
+})
