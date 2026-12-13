@@ -13,6 +13,29 @@ type Result = {
     unrecorded_hours: number
     unrecorded: { from: string; to: string; km: number; hours: number }[]
     comparable: boolean
+    answer: {
+      status: string
+      text: string
+      comparisons: {
+        charging: boolean
+        metric: string
+        kind: string
+        locked: { kw: number; error_kw: number; hours: number } | null
+        unlocked: { kw: number; error_kw: number; hours: number } | null
+        baseline: { kw: number; error_kw: number; hours: number } | null
+        difference: {
+          kw: number
+          error_kw: number
+          measurable: boolean
+          kwh_per_12h: number
+          kwh_per_day: number
+        } | null
+        more_hours: { hours: number; bound_kw: number } | null
+      }[]
+      missing: { lock: string; charging: boolean; hours: number; needed_hours: number }[]
+      power_shares: { lock: string; hours: number; percent: Record<string, number> }[]
+      awake: unknown[]
+    }
     buckets: { lock: string; charging: boolean; hours: number; drain_kw: number | null }[]
     awake_buckets: {
       state: string
@@ -80,6 +103,7 @@ test('get_parked_energy states plainly that no lock data is recorded yet', async
   assert.match(out.content[0].text, /Place: 40\.000, -105\.000, within 150 m, the place with/)
   assert.equal(out.structuredContent?.lock_events, 0)
   assert.equal(out.structuredContent?.comparable, false)
+  assert.equal(out.structuredContent?.answer.status, 'none')
   assert.deepEqual(
     out.structuredContent?.buckets.map((b) => [b.lock, b.charging, b.hours]),
     [['unknown', false, 24]],
@@ -102,6 +126,37 @@ test('get_parked_energy compares locked and unlocked drain', async () => {
   )
   assert.equal(out.structuredContent?.comparable, true)
   assert.doesNotMatch(out.content[0].text, /Not enough lock data|No lock state/)
+  const answer = out.structuredContent?.answer
+  assert.equal(answer?.status, 'compared')
+  assert.deepEqual(answer?.comparisons, [
+    {
+      charging: false,
+      metric: 'drain',
+      kind: 'lock',
+      locked: { kw: 0.046, error_kw: 0.012, hours: 12 },
+      unlocked: { kw: 0.023, error_kw: 0.023, hours: 6 },
+      baseline: null,
+      difference: {
+        kw: -0.023,
+        error_kw: 0.035,
+        measurable: false,
+        kwh_per_12h: -0.28,
+        kwh_per_day: -0.55,
+      },
+      // 0.283 / (12 + H) + 0.277 / (6 + H) reaches 0.023 kW at 16 h.
+      more_hours: { hours: 16, bound_kw: 0.023 },
+    },
+  ])
+  assert.deepEqual(answer?.missing, [
+    { lock: 'locked', charging: true, hours: 0, needed_hours: 2 },
+    { lock: 'unlocked', charging: true, hours: 0, needed_hours: 2 },
+  ])
+  assert.deepEqual(answer?.power_shares, [
+    { lock: 'locked', hours: 12, percent: { unknown: 100 } },
+    { lock: 'unlocked', hours: 12, percent: { unknown: 100 } },
+  ])
+  assert.ok(answer?.text.startsWith('Answer\nNot charging: no measurable difference yet.'))
+  assert.ok(out.content[0].text.includes(answer?.text ?? '-'))
 })
 
 test('get_parked_energy rates awake and asleep time', async () => {

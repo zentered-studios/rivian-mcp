@@ -152,6 +152,8 @@ test('parked energy splits garage time by lock state and charging', () => {
     },
   ])
   assert.equal(canCompare(result), true)
+  // 0.1 % of 140 kWh.
+  assert.equal(result.stepKwh, 0.14)
 })
 
 test('a battery interval that spans a drive or a lock change is left out', () => {
@@ -464,6 +466,29 @@ test('a lock seconds before the recorded drive start counts as parked locked tim
   const locked = result.buckets.find((b) => b.lock === 'locked')
   assert.equal(locked?.hours, 0.01)
   assert.deepEqual(locked?.powerHours, { go: 0.01 })
+})
+
+test('describeParked opens with the answer, after the period and place lines', () => {
+  const text = describeParked(parkedEnergy(scenario()), () => null)
+  const lines = text.split('\n')
+  assert.match(lines[0], /^Parked energy 1970-01-01 to 1970-01-03 \(UTC\)\.$/)
+  assert.match(lines[1], /^Place: /)
+  assert.match(lines[2], /^37\.0 h parked there;/)
+  assert.equal(lines[3], '')
+  assert.equal(lines[4], 'Answer')
+  // Not charging: 0.140 kW unlocked against 0.052 kW locked, bounds 0.070 and 0.021.
+  assert.equal(
+    lines[5],
+    'Charging: only locked has a rate, overhead 0.210 kW +/- 0.023 kW over 6.0 h. No baseline: time with no lock record has no rate while charging either.',
+  )
+  assert.equal(
+    lines[6],
+    'Not charging: no measurable difference yet. Unlocked minus locked is 0.088 kW, within +/- 0.091 kW.',
+  )
+  const at = (pattern: RegExp) => lines.findIndex((l) => pattern.test(l))
+  assert.ok(at(/^Other places:/) > at(/^Answer$/))
+  assert.ok(at(/^Details by lock state and charging:$/) > at(/^Other places:/))
+  assert.doesNotMatch(text, /Not enough lock data/)
 })
 
 test('time after an unknown marker is unknown, not the last lock state', () => {

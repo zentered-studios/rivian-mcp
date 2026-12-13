@@ -151,6 +151,8 @@ export interface ParkedEnergy {
   buckets: ParkedBucket[]
   /** The same parked time by awake or asleep; unknown power states are left out. */
   awakeBuckets: AwakeBucket[]
+  /** One SoC step in kWh at the latest pack capacity; null without battery samples. */
+  stepKwh: number | null
 }
 
 interface Interval {
@@ -241,7 +243,13 @@ export function parkedEnergy(input: ParkedInput): ParkedEnergy {
     lockEvents: input.lock.filter((e) => e.ts >= from && e.ts <= to && e.value !== UNKNOWN).length,
     buckets,
     awakeBuckets,
+    stepKwh: stepKwh(input.battery),
   }
+}
+
+function stepKwh(battery: readonly BatterySample[]): number | null {
+  const pack = battery.findLast((b) => b.packCapacityKwh !== null)?.packCapacityKwh
+  return pack == null ? null : round((SOC_STEP_PCT / 100) * pack, 3)
 }
 
 /**
