@@ -57,7 +57,7 @@ Works on claude.ai and in the Claude desktop and mobile apps.
 3. Select **Add**, then **Connect**.
 4. Sign in with your Rivian email and password, then enter the one-time code Rivian sends you.
 
-Recording starts as soon as you are signed in. In a new chat, ask "Is the recorder running?"
+Recording starts as soon as you are signed in. In a new chat, ask "Is the recorder running?" When Rivian ends the session, reconnect the connector; see [When Rivian signs you out](docs/cloudflare.md#when-rivian-signs-you-out).
 
 ChatGPT and Codex work too: [Connect ChatGPT](docs/cloudflare.md#connect-chatgpt), [Connect Codex](docs/cloudflare.md#connect-codex).
 
@@ -90,7 +90,7 @@ Export your route, places and stats for [Roadbook](https://roadbook.us), an elec
 | `get_drive`                    | One drive as a GeoJSON Feature with the route and all stats                                 |
 | `export_drive`                 | One drive or a date range as a Roadbook payload, GeoJSON or GPX                             |
 | `get_parked_energy`            | Parked energy use, locked against unlocked, charging and not, at your parking place         |
-| `recorder_status`              | Whether the recorder is signed in and connected, and the live lock and power state          |
+| `recorder_status`              | Whether data is arriving (ok, stale or signed out), the last message and the last error     |
 | `rivian_get_user_info`         | Your account, vehicles and software versions                                                |
 | `rivian_get_vehicle_state`     | Live battery, doors, tires, location, climate and OTA (over-the-air software update) status |
 | `rivian_get_ota_status`        | Current and available software versions                                                     |
@@ -165,7 +165,7 @@ Rivian asks for a one-time code on every new sign-in:
 2. Rivian sends a code to your phone or email.
 3. Tell Claude, "The code is 123456."
 
-The local server adds `rivian_login` and `rivian_submit_otp` for this step. The CLI and the local server share the session in `~/.rivian-mcp/session.json`. It is reused for up to 90 days.
+The local server adds `rivian_login` and `rivian_submit_otp` for this step. The CLI and the local server share the session in `~/.rivian-mcp/session.json`. It is reused for up to 90 days. Rivian can end it sooner, and no documented operation renews it. Tools then answer "Rivian session expired. Sign in again with rivian_login." Repeat the steps above.
 
 ## Support
 

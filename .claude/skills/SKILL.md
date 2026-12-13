@@ -37,7 +37,7 @@ Forbidden: `sendVehicleCommand`, `setVehicleName`, `setChargingSchedules`, any w
 >
 > **Discovery tip:** the charging endpoint returns Apollo `Did you mean "..."?` suggestions and full validation messages (unknown field, missing required argument with its type). Probe it with near-complete names to enumerate fields and arguments. The gateway masks every validation error as `Error in GraphQL validation`, so probe it one field per request.
 
-All HTTP requests have a 30-second timeout. Failed requests are not automatically retried, including authentication mutations.
+All HTTP requests have a 30-second timeout. Failed requests are not automatically retried, including authentication mutations. `gql()` reads the body as JSON for every status and never puts the body into an error. See "Common Errors" for how it classifies failures.
 
 ## Authentication Flow
 
@@ -158,12 +158,15 @@ if (myKeys.some((k) => k in state)) {
 
 ## Common Errors
 
-| Error                           | Cause                                     | Fix                                                                                            |
-| ------------------------------- | ----------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `GRAPHQL_VALIDATION_FAILED`     | Unknown field name or wrong variable name | Check `references/vehicle-state-properties.md`; ensure variable is `vehicleID` not `vehicleId` |
-| `Not logged in`                 | No session / expired session              | Call `rivian_login` → `rivian_submit_otp`                                                      |
-| `HTTP 400 Body cannot be empty` | JSON serialization issue in shell         | Use Node.js or proper JSON escaping                                                            |
-| Field leaks into "Other"        | Missing `printed.add(key)` in formatter   | Add the key to `printed` in the appropriate section                                            |
+| Error                                               | Cause                                                       | Fix                                                                                            |
+| --------------------------------------------------- | ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `GRAPHQL_VALIDATION_FAILED`                         | Unknown field name or wrong variable name                   | Check `references/vehicle-state-properties.md`; ensure variable is `vehicleID` not `vehicleId` |
+| `Not logged in`                                     | No session / expired session                                | Call `rivian_login` → `rivian_submit_otp`                                                      |
+| `Rivian session expired.`                           | HTTP 401 or `UNAUTHENTICATED`                               | Sign in again; no refresh operation is documented                                              |
+| `Rivian sent an unexpected response (HTTP 404) ...` | HTML or other non-JSON answer, seen with an expired session | Sign in again; `SessionExpiredError` with `definite: false`                                    |
+| `Rivian API unavailable (HTTP 5xx)`                 | Outage page                                                 | Try again later                                                                                |
+| `HTTP 400 Body cannot be empty`                     | JSON serialization issue in shell                           | Use Node.js or proper JSON escaping                                                            |
+| Field leaks into "Other"                            | Missing `printed.add(key)` in formatter                     | Add the key to `printed` in the appropriate section                                            |
 
 ## Additional Resources
 
