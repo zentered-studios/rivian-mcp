@@ -3,6 +3,7 @@
 import type { McpServer } from '@modelcontextprotocol/server'
 import { z } from 'zod'
 import { registerQueryTools, text } from '../../src/tools.ts'
+import { batterySamples, DAY_MS } from './battery.ts'
 import { type DriveRow, enrichDrive, enrichDrives, loadPoints } from './enrich.ts'
 import {
   DRIVES_SCHEMA,
@@ -15,6 +16,20 @@ import {
   toGeoJsonFeature,
   toGpx,
 } from './export.ts'
+import { geocodeKey, type PlaceInfo, reverseGeocodeMany } from './geocode.ts'
+import { RVM_CHARGE_BREAKDOWN } from './parallax.ts'
+import {
+  type BreakdownSample,
+  canCompare,
+  DEFAULT_RADIUS_M,
+  describeParked,
+  type LatLon,
+  MIN_RATE_HOURS,
+  type ParkedDrive,
+  parkedEnergy,
+} from './parked.ts'
+import { BREAKDOWN_SQL, PARKED_DRIVES_SQL, STATE_EVENTS_SQL } from './queries.ts'
+import type { StateEvent } from './state-events.ts'
 import { MIN_AVG_SPEED_MPS, MIN_DRIVE_M } from './stats.ts'
 import { localIso, timezoneAt, utcIso, zoneAbbreviation } from './timezone.ts'
 
@@ -29,6 +44,10 @@ const MAX_POINTS = 2000
 const MAX_EXPORT_DRIVES = 50
 /** list_drives hides drives shorter than this unless min_distance_km says otherwise. */
 const DEFAULT_MIN_DISTANCE_KM = MIN_DRIVE_M / 1000
+/** get_parked_energy covers this many days unless `since` says otherwise. */
+const DEFAULT_PARKED_DAYS = 30
+/** get_parked_energy reads at most this many days: charging adds about one row a minute. */
+const MAX_PARKED_DAYS = 92
 
 export const recorder = (env: Env) => env.RECORDER.get(env.RECORDER.idFromName('default'))
 export const km = (m: number) => `${(m / 1000).toFixed(1)} km`
@@ -120,7 +139,8 @@ export function registerTools(server: McpServer, env: Env): void {
       description: [
         'Show whether the recorder holds a signed-in Rivian session and is connected to the live feed,',
         'the vehicles it knows, the time of the last message, any drive still open with its distance so',
-        'far, and the last error. Use it first when drives or charging data look missing or stale. For',
+        'far, the live lock and power state, whether lock changes are recorded, and the last error.',
+        'Use it first when drives, charging or lock data look missing or stale. For',
         'recorded drives use list_drives; for live vehicle readings use rivian_get_vehicle_state.',
         'Takes no arguments and returns readable text. Read-only: it reads recorder state, calls no',
         'Rivian API and sends no command to the vehicle.',
@@ -135,6 +155,12 @@ export function registerTools(server: McpServer, env: Env): void {
         `Vehicles: ${s.vehicles.map((v) => v.name ?? v.model).join(', ') || 'none'}`,
         `Last message: ${s.lastMessageAt ? iso(s.lastMessageAt) : 'none since restart'}`,
         ...s.openDrives.map((d) => `Open drive: since ${iso(d.startedAt)}, ${km(d.distanceM)}`),
+        ...s.vehicleStates.map((v) => {
+          const vehicle = s.vehicles.find((x) => x.id === v.vehicleId)
+          const name = vehicle?.name ?? vehicle?.model ?? v.vehicleId
+          return `${name}: lock ${v.lock ?? 'unknown since restart'}, power ${v.power ?? 'unknown since restart'}`
+        }),
+        `Lock recording: ${s.lockTracking ? 'on' : 'off, Rivian rejected the lock fields; GPS only until the recorder restarts'}`,
       ]
       if (s.lastError) lines.push(`Last error: ${s.lastError}`)
       return text(lines.join('\n'))
@@ -347,4 +373,171 @@ export function registerTools(server: McpServer, env: Env): void {
       }
     },
   )
+
+  server.registerTool(
+    'get_parked_energy',
+    {
+      description: [
+        'Compare the energy the vehicle uses while parked locked against parked unlocked, at one',
+        'parking place. Parked time (outside recorded drives) is split by lock state and by',
+        'charging, and each bucket reports hours, hours per power state (sleep, standby, ready, go),',
+        'kWh delivered by the charger, kWh change in the pack (SoC times capacity), and average kW:',
+        'delivered, into the pack and overhead (delivered minus pack gain) while charging, drain while',
+        `not charging. A rate appears only with at least ${MIN_RATE_HOURS} h covered by battery samples,`,
+        'with a bound from the 0.1 % SoC resolution. Time with no recorded lock state is its own',
+        'unknown bucket; lock changes are recorded only since lock recording was added. Parked',
+        'stretches where the odometer moved 2 km or more between drives (driving the recorder',
+        'missed) are left out and listed with their km. The place',
+        'defaults to the one with the most parked hours; pass lat and lon for another. Returns text',
+        'plus structured data. For charging sessions use show_charging; for live locks use',
+        'rivian_get_vehicle_state.',
+        RECORDED_READ_ONLY,
+      ].join(' '),
+      inputSchema: z.object({
+        since: dateArg(`Start of the period. Defaults to ${DEFAULT_PARKED_DAYS} days before until`),
+        until: dateArg('End of the period. Defaults to now'),
+        lat: z
+          .number()
+          .min(-90)
+          .max(90)
+          .optional()
+          .describe(
+            'Latitude of the parking place, for example 40.054. Needs lon. Omit both for the place with the most parked hours.',
+          ),
+        lon: z
+          .number()
+          .min(-180)
+          .max(180)
+          .optional()
+          .describe('Longitude of the parking place, for example -105.285. Needs lat.'),
+        radius_m: z
+          .number()
+          .int()
+          .min(10)
+          .max(5000)
+          .default(DEFAULT_RADIUS_M)
+          .describe(
+            `Parked spots within this many meters of the place count, from 10 to 5000. Defaults to ${DEFAULT_RADIUS_M}.`,
+          ),
+      }),
+      annotations: { readOnlyHint: true },
+    },
+    async ({ since, until, lat, lon, radius_m: radiusM }) => {
+      if ((lat === undefined) !== (lon === undefined))
+        return text('Pass both lat and lon, or neither.')
+      const to = Math.min(until ? dayEnd(until) : Date.now(), Date.now())
+      let from = since ? dayStart(since) : to - DEFAULT_PARKED_DAYS * DAY_MS
+      const clamped = to - from > MAX_PARKED_DAYS * DAY_MS
+      if (clamped) from = to - MAX_PARKED_DAYS * DAY_MS
+      if (from >= to) return text('The period is empty: since must be before until and before now.')
+      const vehicle =
+        (await env.DB.prepare(
+          'SELECT vehicle_id FROM charge_samples ORDER BY ts DESC LIMIT 1',
+        ).first<{
+          vehicle_id: string
+        }>()) ??
+        (await env.DB.prepare(
+          'SELECT vehicle_id FROM drives ORDER BY started_at DESC LIMIT 1',
+        ).first<{
+          vehicle_id: string
+        }>())
+      if (!vehicle) return text('Nothing recorded yet.')
+      const vehicleId = vehicle.vehicle_id
+      const [drives, events, breakdown, battery] = await Promise.all([
+        env.DB.prepare(PARKED_DRIVES_SQL)
+          .bind(vehicleId, from, to, MIN_DRIVE_M)
+          .all<DriveRow>()
+          .then(({ results }) => results.map(parkedDrive)),
+        env.DB.prepare(STATE_EVENTS_SQL)
+          .bind(vehicleId, from, to)
+          .all<StateEvent & { kind: string }>()
+          .then(({ results }) => results),
+        env.DB.prepare(BREAKDOWN_SQL)
+          .bind(vehicleId, RVM_CHARGE_BREAKDOWN, from, to)
+          .all<{ ts: number; total_kwh: number | null; power_kw: number | null }>()
+          .then(({ results }) =>
+            results.map(
+              (r): BreakdownSample => ({ ts: r.ts, totalKwh: r.total_kwh, powerKw: r.power_kw }),
+            ),
+          ),
+        batterySamples(env.DB, vehicleId, from, to),
+      ])
+      const result = parkedEnergy({
+        from,
+        to,
+        drives,
+        lock: events.filter((e) => e.kind === 'lock'),
+        power: events.filter((e) => e.kind === 'power'),
+        battery,
+        breakdown,
+        place: lat !== undefined && lon !== undefined ? { lat, lon, radiusM } : null,
+      })
+      const coords: LatLon[] = [...(result.place ? [result.place] : []), ...result.places]
+      const places = await reverseGeocodeMany(env.DB, coords).catch(
+        () => new Map<string, PlaceInfo | null>(),
+      )
+      const label = (p: LatLon) => places.get(geocodeKey(p.lat, p.lon))?.label ?? null
+      const notice = clamped
+        ? `Periods stop at ${MAX_PARKED_DAYS} days; this one starts ${utcIso(from).slice(0, 10)}.\n`
+        : ''
+      const round3 = (n: number) => Number(n.toFixed(3))
+      return {
+        ...text(notice + describeParked(result, label)),
+        structuredContent: {
+          vehicle_id: vehicleId,
+          from: utcIso(from),
+          to: utcIso(to),
+          place: result.place && {
+            lat: round3(result.place.lat),
+            lon: round3(result.place.lon),
+            label: label(result.place),
+            radius_m: result.place.radiusM,
+            hours: result.place.hours,
+            auto: result.place.auto,
+          },
+          places: result.places.map((p) => ({ ...p, label: label(p) })),
+          parked_hours: result.parkedHours,
+          excluded_hours: result.excludedHours,
+          unrecorded_hours: result.unrecordedHours,
+          unrecorded: result.unrecorded.map((g) => ({
+            from: utcIso(g.from),
+            to: utcIso(g.to),
+            km: g.km,
+            hours: g.hours,
+          })),
+          lock_events: result.lockEvents,
+          comparable: canCompare(result),
+          min_rate_hours: MIN_RATE_HOURS,
+          buckets: result.buckets.map((b) => ({
+            lock: b.lock,
+            charging: b.charging,
+            hours: b.hours,
+            power_hours: b.powerHours,
+            delivered_kwh: b.deliveredKwh,
+            pack_kwh: b.packKwh,
+            pack_hours: b.packHours,
+            delivered_kw: b.deliveredKw,
+            pack_kw: b.packKw,
+            overhead_kw: b.overheadKw,
+            drain_kw: b.drainKw,
+            pack_error_kw: b.packErrorKw,
+          })),
+        },
+      }
+    },
+  )
+}
+
+function parkedDrive(r: DriveRow): ParkedDrive {
+  return {
+    startedAt: r.started_at,
+    endedAt: r.ended_at,
+    startLat: r.start_lat,
+    startLon: r.start_lon,
+    endLat: r.end_lat,
+    endLon: r.end_lon,
+    distanceM: r.distance_m,
+    startOdometerKm: r.start_odometer_km,
+    endOdometerKm: r.end_odometer_km,
+  }
 }

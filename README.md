@@ -68,6 +68,7 @@ ChatGPT and Codex work too: [Connect ChatGPT](docs/cloudflare.md#connect-chatgpt
 - "List my drives this week."
 - "Show my stats for the last 30 days."
 - "Show my charging sessions."
+- "Does the car use more energy parked locked or unlocked?"
 - "Export my last drive for Roadbook."
 - "What's my battery level?"
 - "Is there a software update available?"
@@ -88,7 +89,8 @@ Export your route, places and stats for [Roadbook](https://roadbook.us), an elec
 | `list_drives`                  | Drives with places, local times, energy, elevation and quality                              |
 | `get_drive`                    | One drive as a GeoJSON Feature with the route and all stats                                 |
 | `export_drive`                 | One drive or a date range as a Roadbook payload, GeoJSON or GPX                             |
-| `recorder_status`              | Whether the recorder is signed in and connected                                             |
+| `get_parked_energy`            | Parked energy use, locked against unlocked, charging and not, at your parking place         |
+| `recorder_status`              | Whether the recorder is signed in and connected, and the live lock and power state          |
 | `rivian_get_user_info`         | Your account, vehicles and software versions                                                |
 | `rivian_get_vehicle_state`     | Live battery, doors, tires, location, climate and OTA (over-the-air software update) status |
 | `rivian_get_ota_status`        | Current and available software versions                                                     |

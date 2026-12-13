@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { pointFromVehicleState } from '../src/vehicle-state.ts'
+import {
+  DOORS,
+  pointFromVehicleState,
+  VEHICLE_STATE_LOCK_SUBSCRIPTION,
+  VEHICLE_STATE_SUBSCRIPTION,
+} from '../src/vehicle-state.ts'
 
 const T = '2026-10-11T22:54:56.719Z'
 
@@ -52,4 +57,28 @@ test('pointFromVehicleState returns null without an authorized location', () => 
     null,
   )
   assert.equal(pointFromVehicleState(undefined), null)
+})
+
+test('the GPS-only subscription asks for exactly the four GPS fields', () => {
+  assert.equal(
+    VEHICLE_STATE_SUBSCRIPTION,
+    `subscription VehicleState($vehicleID: String!) {
+  vehicleState(id: $vehicleID) {
+    gnssLocation { latitude longitude timeStamp isAuthorized }
+    gnssSpeed { timeStamp value }
+    gnssBearing { timeStamp value }
+    gnssAltitude { timeStamp value }
+  }
+}`,
+  )
+})
+
+test('the lock subscription adds the four door lock fields to the GPS fields', () => {
+  for (const line of VEHICLE_STATE_SUBSCRIPTION.split('\n').slice(2, 6)) {
+    assert.ok(VEHICLE_STATE_LOCK_SUBSCRIPTION.includes(line))
+  }
+  for (const door of DOORS) {
+    assert.ok(VEHICLE_STATE_LOCK_SUBSCRIPTION.includes(`    ${door} { timeStamp value }\n`))
+  }
+  assert.equal(DOORS.length, 4)
 })

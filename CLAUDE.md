@@ -97,21 +97,24 @@ Do not add a password secret or a Worker login tool. Keep `.dev.vars.example` ab
 
 ### Recording
 
-One `Recorder` Durable Object holds the Rivian websocket using `graphql-transport-ws`. Each vehicle has `parallaxMessages` and `vehicleState` subscriptions. The recorder writes drives and charging samples to D1. `drive.ts` contains the pure drive-state logic; `rivianSession()` supplies credentials to shared query tools.
+One `Recorder` Durable Object holds the Rivian websocket using `graphql-transport-ws`. Each vehicle has `parallaxMessages` and `vehicleState` subscriptions. The recorder writes drives, charging samples and lock and power changes to D1. `drive.ts` contains the pure drive-state logic; `rivianSession()` supplies credentials to shared query tools.
+
+The `vehicleState` subscription asks for GPS and the four door lock fields. Rivian allows one per vehicle. The lock fields are not verified live in the subscription: on an `error` for `state:<vehicleId>`, the recorder resubscribes with the GPS-only query and keeps GPS only until the object restarts. `state-events.ts` holds the pure lock logic: updates are partial, so the last value per door is kept; `locked` needs all four doors locked, `unlocked` needs one. `state_events` gets a row only when the value differs from the latest row and is newer, so replays on reconnect and after an eviction add none. `ts` is the vehicle's timestamp.
 
 Close code 4420 reconnects after 2 seconds. Codes 4401 and 4403 clear the session. Other errors back off from 10 seconds to 15 minutes. A 60-second alarm checks the connection. `parallax.ts` decodes base64 protobuf using field numbers from `bretterer/rivian-python-client`.
 
 ### Tools and views
 
-| Module                       | Responsibility                                                                                    |
-| ---------------------------- | ------------------------------------------------------------------------------------------------- |
-| `mcp.ts`                     | Shared queries, `recorder_status`, `list_drives`, `get_drive` and `export_drive`.                 |
-| `enrich.ts`                  | Add places, energy and elevation to drive rows using `geocode.ts` and `battery.ts`.               |
-| `export.ts`                  | Build `roadbook.drive/1`, GeoJSON and GPX. The schema is in [docs/roadbook.md](docs/roadbook.md). |
-| `simplify.ts`, `timezone.ts` | Pure route and time helpers.                                                                      |
-| `apps.ts`                    | Register `show_status`, `show_drive`, `show_stats` and `show_charging`.                           |
-| `status.ts`                  | Build the `show_status` payload and text from live vehicle state. Pure.                           |
-| `worker/ui/`                 | Render the MCP Apps views. `npm run worker:build` bundles them into `worker/dist/app.html`.       |
+| Module                       | Responsibility                                                                                      |
+| ---------------------------- | --------------------------------------------------------------------------------------------------- |
+| `mcp.ts`                     | Shared queries, `recorder_status`, `list_drives`, `get_drive`, `export_drive`, `get_parked_energy`. |
+| `parked.ts`                  | Split parked time by lock state and charging; delivered, pack and drain kW per bucket. Pure.        |
+| `enrich.ts`                  | Add places, energy and elevation to drive rows using `geocode.ts` and `battery.ts`.                 |
+| `export.ts`                  | Build `roadbook.drive/1`, GeoJSON and GPX. The schema is in [docs/roadbook.md](docs/roadbook.md).   |
+| `simplify.ts`, `timezone.ts` | Pure route and time helpers.                                                                        |
+| `apps.ts`                    | Register `show_status`, `show_drive`, `show_stats` and `show_charging`.                             |
+| `status.ts`                  | Build the `show_status` payload and text from live vehicle state. Pure.                             |
+| `worker/ui/`                 | Render the MCP Apps views. `npm run worker:build` bundles them into `worker/dist/app.html`.         |
 
 ### Storage, tests and presentation
 

@@ -146,6 +146,7 @@ Tested in the Codex desktop app.
 - "Show my last drive." Claude shows a map, elevation and speed.
 - "Show my stats for the last 30 days."
 - "Show my charging sessions."
+- "Does the car use more energy parked locked or unlocked?" The answer needs recorded lock changes; time before lock recording counts as unknown.
 - Everything the local version answers: "What's my battery level?", "Is there a software update?"
 
 ## When Rivian signs you out
@@ -167,7 +168,7 @@ Cloudflare automatically deploys changes pushed to the production branch.
 
 ## Your data
 
-- Recorded drives, points, charging samples and cached place labels are stored in your Cloudflare D1 database. The Recorder Durable Object stores the Rivian session, owner and pending sign-ins; KV stores connector OAuth state. Tool results are sent to the AI app you connect. To look at the rows, open **Storage & Databases**, then **D1**, then **rivian-mcp**, then **Studio**.
+- Recorded drives, points, charging samples, lock and power changes and cached place labels are stored in your Cloudflare D1 database. The Recorder Durable Object stores the Rivian session, owner and pending sign-ins; KV stores connector OAuth state. Tool results are sent to the AI app you connect. To look at the rows, open **Storage & Databases**, then **D1**, then **rivian-mcp**, then **Studio**.
 
   ![Cloudflare's D1 Studio showing the charge_samples table of the rivian-mcp database](images/cloudflare-d1-charge-samples.png)
 
