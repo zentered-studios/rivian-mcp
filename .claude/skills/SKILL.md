@@ -89,7 +89,7 @@ Returns `currentOTAUpdateDetails`, `availableOTAUpdateDetails`, and `vehicleStat
 
 ### `getLiveChargingSession(session, vehicleId)`
 
-Queries `getLiveSessionHistory(vehicleId: ID!)` on the charging endpoint. `getLiveSessionData` was removed (rejected Oct 2026) and its fields moved to `getLiveSessionHistory`. The query returns an all-null object when not charging, and also during an active charge it does not track (live, Oct 10, 2026: `chargerState: charging_active`, every field `null`). The function returns `null` in both cases.
+Queries `getLiveSessionHistory(vehicleId: ID!)` on the gateway. `getLiveSessionData` was removed (rejected Oct 2026) and its fields moved to `getLiveSessionHistory`. The query returns an all-null object when not charging, and also during an active charge it does not track (live, Oct 10 and Dec 13, 2026: `chargerState: charging_active`, every field `null`). The function returns `null` in both cases.
 
 ### `getChargingState(session, vehicleId)`
 

@@ -1,6 +1,6 @@
 # Vehicle State Properties Reference
 
-All properties confirmed working via live API testing (re-verified October 9, 2026, on a 2025 R1S, software 2026.31.0).
+All properties confirmed working via live API testing (re-verified December 13, 2026, on a 2025 R1S, software 2026.41.0, through the deployed connector: the full default set in one request, plus the `btm*` failure statuses, `gnssError`, `batteryNeedsLfpCalibration` and `remoteChargingAvailable`).
 All return `{ timeStamp, value }` unless noted in the Custom Templates section.
 
 Units are determined by the user's in-vehicle settings (km/miles, °C/°F). The API returns raw values without unit metadata. User unit preferences (`distanceUnit`, `temperatureUnit`, `pressureUnit`) are available on `currentUser.settings` (each `{ value }`) but are commonly `null`.
@@ -9,7 +9,7 @@ Units are determined by the user's in-vehicle settings (km/miles, °C/°F). The 
 
 ## Custom Templates
 
-Three properties require non-standard fragment templates (defined in `TEMPLATE_MAP` in `lib/rivian-api.js`):
+Three properties require non-standard fragment templates (defined in `TEMPLATE_MAP` in `src/rivian-api.ts`):
 
 | Property          | Fragment                                                          |
 | ----------------- | ----------------------------------------------------------------- |
@@ -26,6 +26,9 @@ Three properties require non-standard fragment templates (defined in `TEMPLATE_M
 | `gnssAltitude`    | Float      | `1695.9`                                                      |
 | `gnssSpeed`       | Int        | `0` (GPS speed)                                               |
 | `gnssBearing`     | Float      | `-10.393` (GPS heading, degrees; can be negative)             |
+| `geoLocation`     | String     | `"Home"`: the saved place the vehicle is at (added Dec 2026)  |
+
+`geoLocation` uses the plain `{ timeStamp value }` fragment (verified live 2026-12-13, parked at home). The Parallax topic `dynamics.vehicle.location` carries the same information as an enum (1 unknown, 2 home, 3 work). Upstream also selects `gnssLocation.isAuthorized`, in subscriptions only.
 
 ## Battery & Range
 
@@ -229,7 +232,7 @@ Seen Oct 2026 (2025 R1S): `ACTIVE_TRIP`, `AUTO_VENT`, `CHARG_DATA_PX`, `CHARG_NT
 
 ## Live Charging Session (`getLiveSessionHistory`)
 
-`getLiveSessionData` no longer exists (rejected Oct 2026: `Did you mean "getLiveSessionHistory"`). Its fields moved to `getLiveSessionHistory(vehicleId: ID!)` on the charging endpoint. When not charging, every field is `null` and `chartData` is `[]`. The same all-null shape came back during an active charge on Oct 10, 2026 (vehicle state: `chargerState: charging_active`, `chargerStatus: chrgr_sts_connected_charging`). 926 of this account's 962 history sessions have no charger data (`vendor`, `isHomeCharger`, `isPublic` all `null`). Not verified: whether the query fills in during a Rivian Adventure Network or other network session.
+`getLiveSessionData` no longer exists (rejected Oct 2026: `Did you mean "getLiveSessionHistory"`). Its fields moved to `getLiveSessionHistory(vehicleId: ID!)`, which now answers on the gateway (the charging endpoint is retired). When not charging, every field is `null` and `chartData` is `[]`. The same all-null shape came back during an active charge on Oct 10, 2026 and again on Dec 13, 2026 (vehicle state: `chargerState: charging_active`, `chargerStatus: chrgr_sts_connected_charging`, home AC charge). 926 of this account's 962 history sessions have no charger data (`vendor`, `isHomeCharger`, `isPublic` all `null`). Not verified: whether the query fills in during a Rivian Adventure Network or other network session.
 
 Record fields (`FloatValueRecord` / `StringValueRecord`) use `{ value updatedAt }`.
 
@@ -333,7 +336,7 @@ query getCompletedSessionSummariesV2($vehicleId: String!, $pageSize: Int, $searc
 - `totalEnergy` is kWh. `rangeAdded` reads as km (47 for 12.7 kWh on an R1S).
 - `charger` is `null` for home sessions. `order` is `null` unless the session was billed. `charger.type` was `"UNKNOWN"` on every public session seen.
 - `paymentMethod.card` (`ChargingSessionDetailsOrderPaymentMethodCardV2`) exists. I did not query it.
-- History reaches back to delivery: 961 sessions from July 31, 2024.
+- History reaches back to delivery: 961 sessions from July 31, 2024 (Oct 2026), 1076 on Dec 13, 2026. The query answers on the gateway.
 - Also suggested and unprobed: `taxes tariffId taxCode discounts sku` on `LineItemV2`, and `payer` on `order`.
 
 ## Charging Schedule Fields (`chargingSchedules`)
@@ -379,6 +382,8 @@ Rejected on `User`: `userId`, `locale`, `preferences`, `orders`.
 
 ### Confirmed working (verified Oct 2026)
 
+The queries below were verified on the charging endpoint, which Rivian retired in Dec 2026. `bretterer/rivian-python-client` sends `getRegisteredWallboxes` to the gateway. Re-test each on the gateway before use.
+
 **`getRegisteredWallboxes`** (charging endpoint). No parameters. Returns `[]` when none are linked. `WallboxRecord` fields: `wallboxId userId wifiId serialNumber softwareVersion model linked latitude longitude name maxAmps maxVoltage maxPower chargingStatus currentVoltage currentAmps power`.
 
 **`getWallboxStatus`** (charging endpoint). Validates with no arguments. Returns `NOT_FOUND Wallbox not found` without a linked wallbox.
@@ -410,6 +415,14 @@ Rejected on `User`: `userId`, `locale`, `preferences`, `orders`.
 
 **Orders endpoint (`/orders/graphql`):** `vehicleOrders`, `searchOrders`, `delivery`, `financeSummary`
 
+**From `bretterer/rivian-python-client` (Dec 2026), untested here:**
+
+- `orders(input: { orderTypes: [PRE_ORDER, VEHICLE] pageInfo: { from: 0 size: 100 } }) { data { id } }` on the gateway lists order ids.
+- `order(id: String!) { vehicleId vin items { configuration { ruleset { meta { vehicle version country } } options { optionId optionName optionDetails { visualExterior visualInterior } } } } }` on `/orders/graphql` returns the full build configuration.
+- `getVehicleMobileImages` and `getVehicleOrderMobileImages` take `extension` (`png`, `webp`), `resolution` (`@1x`-`@3x`, `hdpi`-`xxxhdpi`) and `version` (`1`, `2`). Our earlier calls without arguments returned `[]`.
+- `planTrip2(waypoints:, vehicle:, startingSoc:, ...)` (operation `planTripWithMultiStopV2`) replaces the `planTrip` shape that failed validation.
+- `places(params: { query, userLocation, autocomplete })`: Google place search.
+
 ---
 
 ## Subscriptions (websocket)
@@ -418,6 +431,7 @@ Verified live on Oct 9, 2026 (2025 R1S, 2026.31.0, parked) with read-only subscr
 
 - **URL:** `wss://api.rivian.com/gql-consumer-subscriptions/graphql`, subprotocol `graphql-transport-ws`. No custom headers needed.
 - **connection_init:** `{"type":"connection_init","payload":{"client-name":"com.rivian.ios.consumer-apollo-ios","client-version":"1.13.0-1494","dc-cid":"m-ios-<uuid4>","u-sess":"<userSessionToken>"}}` returns `connection_ack`. Then send `{"id":"<uuid>","type":"subscribe","payload":{operationName,query,variables}}`. Data arrives as `next` messages. Each subscription sends its current value at once, then pushes changes.
+- **`gnssLocation`:** subscriptions also accept `isAuthorized` (upstream); HTTP does not.
 - **Subscription limit:** a second `VehicleState` subscription for the same `vehicleID` can fail with `BAD_REQUEST_ERROR` / `SUBSCRIPTION_LIMIT_EXCEEDED` ("Subscription with given values already exists"). 3 of 10 parallel `VehicleState` subscriptions on one connection succeeded. Put all fields in one `VehicleState` subscription per vehicle. 25 parallel `ParallaxMessages` subscriptions (one topic each) all succeeded.
 - **Door locks in the recorder (verified live, 2026-12-13):** the Worker recorder added `doorFrontLeftLocked`, `doorFrontRightLocked`, `doorRearLeftLocked` and `doorRearRightLocked` (`{ timeStamp value }`) to its one `VehicleState` subscription per vehicle (`worker/src/vehicle-state.ts`). They work over HTTP and in the subscription: after the deploy on 2026-12-13 the recorder stored a `lock` row and a `power` row within minutes (2025 R1S, parked, charging). When the server answers that subscription with an `error` message or a `next` with `errors`, the recorder resubscribes with the GPS-only query and writes the reason to `lastError`. A `GRAPHQL_VALIDATION_FAILED` or `BAD_USER_INPUT` code keeps it on GPS only until the Durable Object restarts; other errors retry the lock query on the next connection, at most 3 times in a row. `recorder_status` shows `Lock recording: waiting for the first lock value`, `on` or `off` with the reason. Each fallback, a cleared session and a reconnect after more than 10 minutes of silence write a `state_events` row with value `unknown`, so that time is not counted as locked or unlocked.
 
@@ -444,33 +458,60 @@ Upstream also lists `closureChargePortDoorNextAction` and `chargingTimeEstimatio
 - Gate it on the `VEHICLE_CONNECTIVITY_PARALLAX` supported feature (`AVAILABLE` on the R1S).
 - Every topic below returned one message right away. "Matches" means the value equals an HTTP `vehicleState` field read at the same time. Those field meanings are inferred, not confirmed by a schema.
 
-| RVM topic                                                | Bytes | Fields seen                                                    | Notes                                                                                                             |
-| -------------------------------------------------------- | ----- | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `dynamics.vehicle.gnss`                                  | 59    | 1 d, 2 d, 3 d, 5 f, 6 f, 7 f, 8 f, 9 f, 10 varint              | 1 lat, 2 long, 3 altitude m, 5 bearing deg, 6 speed m/s; 7-9 unknown; 10 likely GPS-epoch ms (add `315964800000`) |
-| `dynamics.vehicle.odometer`                              | 4     | 1 varint = `59059`                                             | km; matches `vehicleMileage` 59059421 m                                                                           |
-| `dynamics.tires.state`                                   | 98    | 1 varint, 2 × 4 nested (22 bytes each)                         | one nested message per tire; not decoded                                                                          |
-| `vehicle.power.state`                                    | 2     | 1 varint = `3`                                                 | 1 sleep, 2 standby, 3 ready, 4 go; matches `powerState` `"ready"`                                                 |
-| `navigation.navigation_service.trip_info`                | 0     | empty                                                          | no active navigation                                                                                              |
-| `navigation.navigation_service.trip_progress`            | 73    | 1 bytes, 2 bytes, 4 d = 57, 5 d = 9, 6 bytes                   | not empty without navigation (last trip?); not decoded                                                            |
-| `body.closures.states`                                   | 133   | 16 × nested field 1                                            | one entry per closure; not decoded                                                                                |
-| `body.locks.states`                                      | 66    | 11 × nested field 1                                            | not decoded                                                                                                       |
-| `comfort.cabin.cabin_preconditioning_status`             | 0     | empty                                                          | preconditioning off                                                                                               |
-| `comfort.cabin.cabin_temperatures`                       | 10    | 3 f = 24, 4 f = 22                                             | likely driver setpoint and cabin temp (°C)                                                                        |
-| `comfort.cabin.defrost_defog_status`                     | 2     | 1 varint = `4`                                                 | enum; meaning unknown                                                                                             |
-| `energy.high_voltage.battery_state`                      | 22    | 1 nested (18), 3 empty                                         | nested: 1 SoC % (d), 2 pack capacity kWh (d), 3 range km (f); see the note below the table                        |
-| `energy.high_voltage.battery_characteristics`            | 10    | 5 f = 142.235, 6 f = 141.6                                     | 5 matches `batteryCapacity` (kWh)                                                                                 |
-| `energy_edge_compute.graphs.charging_graph_global`       | 574   | 23 × nested field 1                                            | last charge curve samples; not decoded                                                                            |
-| `energy_edge_compute.graphs.charge_session_breakdown`    | 25    | 1 f = 0.9, 2 f = 0.7, 5 f = 0.2, 6 = 43, 8 = 2, 12 = 1, 13 = 1 | 1 matches the last session's `totalEnergy` (0.9 kWh)                                                              |
-| `energy_edge_compute.graphs.cold_weather_soc`            | 2     | 1 varint = `34`                                                | close to `batteryLevel` 33.8                                                                                      |
-| `energy_edge_compute.graphs.parked_energy_distributions` | 94    | 3 nested                                                       | not decoded                                                                                                       |
-| `charging.session.status`                                | 4     | 1 = 1, 2 = 1                                                   | enum; not decoded                                                                                                 |
-| `charging.session.time_estimation`                       | 0     | empty                                                          | not charging                                                                                                      |
-| `charging.session.trip_target`                           | 4     | 2 varint = `65535`                                             | matches `chargingTripTargetMinsRemaining`                                                                         |
-| `charging.session.soc_slider`                            | 2     | 1 varint = `85`                                                | likely the charge limit %                                                                                         |
-| `charging.session.notification`                          | 2     | 1 = 1                                                          | not decoded                                                                                                       |
-| `charging.session.remote_command`                        | 2     | 1 = 1                                                          | state of the last remote charge command; subscribing sends nothing                                                |
-| `charging.schedule.time_window`                          | 0     | empty                                                          |                                                                                                                   |
-| `vehicle.network.state`                                  | 77    | 1 = 2, 2 × 4 nested, 3 = 2, 4 bytes, 5 bytes                   | not decoded                                                                                                       |
+| RVM topic                                                | Bytes | Fields seen                                                    | Notes                                                                                                                                                                                                                                     |
+| -------------------------------------------------------- | ----- | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dynamics.vehicle.gnss`                                  | 59    | 1 d, 2 d, 3 d, 5 f, 6 f, 7 f, 8 f, 9 f, 10 varint              | 1 lat, 2 long, 3 altitude m, 4 speed m/s, 5 bearing deg, 6 horizontal error m, 7 vertical error m, 8 speed error m/s, 9 bearing error deg, 10 time (Unix ms, Unix s or GPS ms by vehicle; upstream adds `315964800000 - 18000` to GPS ms) |
+| `dynamics.vehicle.odometer`                              | 4     | 1 varint = `59059`                                             | km; matches `vehicleMileage` 59059421 m                                                                                                                                                                                                   |
+| `dynamics.tires.state`                                   | 98    | 1 varint, 2 × 4 nested (22 bytes each)                         | 1 TPMS monitor status; per tire: 1 position (1 FL..4 RR), 2 status (1 normal, 2 hard, 3 soft, 4 puncture), 3 pressure bar (d), 4 validity (0 valid), 5 epoch ms (upstream)                                                                |
+| `vehicle.power.state`                                    | 2     | 1 varint = `3`                                                 | 1 sleep, 2 standby, 3 ready, 4 go; matches `powerState` `"ready"`                                                                                                                                                                         |
+| `navigation.navigation_service.trip_info`                | 0     | empty                                                          | no active navigation                                                                                                                                                                                                                      |
+| `navigation.navigation_service.trip_progress`            | 73    | 1 bytes, 2 bytes, 4 d = 57, 5 d = 9, 6 bytes                   | 1 next-stop ETA, 2 destination ETA, 4 leg meters left, 5 leg seconds left, 6 GPS fix; stale after navigation ends (upstream)                                                                                                              |
+| `body.closures.states`                                   | 133   | 16 × nested field 1                                            | per closure: 1 id (1-4 doors, 5 frunk, 6 tailgate, 7 liftgate, 8-9 side bins, 10 charge port, 11 tonneau, 12-16 windows), 2 state (1 open, 2 closed, 3 ajar), 3 open %, 4 fault (upstream)                                                |
+| `body.locks.states`                                      | 66    | 11 × nested field 1                                            | per lock: 1 id (same as closures, plus 11 trunk security, 12 console, 13 glove box, 14 Gear Guard cable, 15 tonneau), 2 state (1 locked, 2 unlocked, 3 partial), 3 fault (upstream)                                                       |
+| `comfort.cabin.cabin_preconditioning_status`             | 0     | empty                                                          | preconditioning off                                                                                                                                                                                                                       |
+| `comfort.cabin.cabin_temperatures`                       | 10    | 3 f = 24, 4 f = 22                                             | 3 interior °C, 4 driver setpoint °C (upstream; the reverse of the earlier guess); 2 exterior °C when sent                                                                                                                                 |
+| `comfort.cabin.defrost_defog_status`                     | 2     | 1 varint = `4`                                                 | 1 defog, 2 defrost, 3 both, 4 off (upstream)                                                                                                                                                                                              |
+| `energy.high_voltage.battery_state`                      | 22    | 1 nested (18), 3 empty                                         | nested: 1 SoC % (d), 2 pack capacity kWh (d); no nested field 3. Outer 2 cell temps °C, 3 thermal event, 4 power output, 5 LFP calibration, 6 BMS state (upstream)                                                                        |
+| `energy.high_voltage.battery_characteristics`            | 10    | 5 f = 142.235, 6 f = 141.6                                     | 5 usable kWh, matches `batteryCapacity`; 6 max kWh; 1-4 chemistry, cell, module and pack enums (upstream)                                                                                                                                 |
+| `energy_edge_compute.graphs.charging_graph_global`       | 574   | 23 × nested field 1                                            | segments: 1 SoC, 2 kW, 3-4 epoch ms, 5 validity, 6 state, 7 historical or predictive; about once a minute (upstream)                                                                                                                      |
+| `energy_edge_compute.graphs.charge_session_breakdown`    | 25    | 1 f = 0.9, 2 f = 0.7, 5 f = 0.2, 6 = 43, 8 = 2, 12 = 1, 13 = 1 | 1 total kWh = 2 pack + 3 thermal + 4 outlets + 5 system; 6 active minutes; 7 minutes left; 8 range km; 9 kW; 10 range km/h; 11 cost; 12 free; 13 charging state                                                                           |
+| `energy_edge_compute.graphs.cold_weather_soc`            | 2     | 1 varint = `34`                                                | 1 green SoC %, 2 blue SoC %, 3 cold range impact km (upstream)                                                                                                                                                                            |
+| `energy_edge_compute.graphs.parked_energy_distributions` | 94    | 3 nested                                                       | last 24 h, last 8 h, last park: total, thermal, outlets, system and Gear Guard kWh, the same as km, duration min (upstream)                                                                                                               |
+| `charging.session.status`                                | 4     | 1 = 1, 2 = 1                                                   | 1 connection (1 disconnected, 2 connected, 4 V2L), 2 charging state (see below), 3 EVSE type                                                                                                                                              |
+| `charging.session.time_estimation`                       | 0     | empty                                                          | not charging. While charging: 1 validity enum, 2 minutes to the charge limit                                                                                                                                                              |
+| `charging.session.trip_target`                           | 4     | 2 varint = `65535`                                             | trip target SoC %, `65535` when not set                                                                                                                                                                                                   |
+| `charging.session.soc_slider`                            | 2     | 1 varint = `85`                                                | charge limit % (upstream)                                                                                                                                                                                                                 |
+| `charging.session.notification`                          | 2     | 1 = 1                                                          | 1 unexpected stop reason (raw), 2 derate status, 3 fault chime (upstream)                                                                                                                                                                 |
+| `charging.session.remote_command`                        | 2     | 1 = 1                                                          | whether "charge now" can start a held charge (0 SNA, 1 false, 2 true); subscribing sends nothing                                                                                                                                          |
+| `charging.schedule.time_window`                          | 0     | empty                                                          |                                                                                                                                                                                                                                           |
+| `vehicle.network.state`                                  | 77    | 1 = 2, 2 × 4 nested, 3 = 2, 4 bytes, 5 bytes                   | 1 active interface (1 Wi-Fi, 2 cellular), 2 routes, 3 connectivity level, 4 Wi-Fi, 5 cellular (signal dBm) (upstream)                                                                                                                     |
+
+Rows marked "(upstream)" take their meaning from the proto files in `bretterer/rivian-python-client` (`src/rivian/parallax/proto`, read 2026-12-13); they are not checked against this vehicle.
+
+**Checked against payloads the recorder stored in D1 (2026-12-13, 2025 R1S, 2026.41.0):**
+
+- `charging.session.time_estimation` field 2 is **minutes**, not seconds. The live value was 751-764 while charging at 1.4 kW from 60% to a 70% limit (about 10 h of charging left). Field 7 of the session breakdown read 760 in the same minute. A Level 1 sample read 3,160 (53 h). Field 1 is a validity enum, not a time. Rows stored before 2026-12-13 name it `timeToEndOfChargeS`; new rows use `timeToEndOfChargeMin`. Both hold minutes.
+- `charge_session_breakdown` field 10 is the **range rate in km/h**, not power. 49 stored rows had no field 9 and took field 10 as `powerKw`; 46 of them had `chargingState` 1, 2 or 8 (not charging). Power and totals also persist after a charge stops. Readers count power only while field 13 is 3 (`chargingPowerKw` in `worker/src/parked.ts`).
+- `energy.high_voltage.battery_state` nested field 3 does not exist: none of 10,337 stored payloads had it. The nested message is two doubles (18 bytes); the trailing bytes are an empty outer field 3.
+- Charging state values seen in `charging.session.status` field 2: 1 ready, 2 connecting, 3 active, 4 complete, 5 scheduled, 6 vehicle error, 8 user stopped, 17 waiting on charger, 18 charger not ready. Upstream lists 1-25. Field 1 was 1 (disconnected) or 2 (connected).
+
+### Parallax topics not yet subscribed
+
+Upstream decodes these read topics too. None has been subscribed from this project. Each needs a live check before the recorder uses it:
+
+- `charging.session.power`: 1 kW (float), about every 5 seconds while charging, empty otherwise. Not resent as 0 when a charge completes, so gate it on `charging.session.status`. It fills the gap left by `getLiveSessionHistory`, which returns nulls during a charge.
+- `charging.energy.state`: 4 kW (same as above), plus charging and charger states when the plug state changes.
+- `dynamics.vehicle.range`: 1 distance to empty km, 2 threshold, 3 cold impact.
+- `dynamics.vehicle.efficiency`: 1 Wh/km, 3 history of the last 10 values.
+- `dynamics.vehicle.mass_estimate`: 1 kg.
+- `dynamics.vehicle.gear`, `dynamics.vehicle.drive_mode`, `dynamics.vehicle.location` (1 unknown, 2 home, 3 work), `dynamics.brakes.fluid_level`.
+- `energy.low_voltage.battery_state`: 1 health (1 normal, 2 low).
+- `comfort.cabin.hvac_settings_status`, `climate_hold_status`, `pet_mode_status`, `seat_conditioning_status`, `cabin_ventilation_setting`, `comfort.user_modes.state`.
+- `body.windows.states`, `body.trailer.state`, `body.wipers.fluid_level`.
+- `vehicle.profiles.active_user`, `vehicle.wheels.vehicle_wheels` (tire odometer m), `ota.deployment.state`, `ota.user_schedule.ota_config`, `departure.schedule.schedule`, `geofence.geofence_service.favoriteGeofences`, `security.alarm.state`, `security.video_monitoring.state`, `security.access.immobilizer_state`, `parallax.wakeup.heartbeat`.
+- `device_table.vas_keyper.devices` carries key credential material. Do not subscribe or store it.
+
+Command topics (never subscribe or send): `body.locks.lock`, `body.locks.unlock`, `body.closures.open`, `body.closures.close`, `charging.energy.*`, `comfort.cabin.set_*`, `comfort.cabin.enable_preconditioning`, `comfort.cabin.disable_preconditioning`, `security.alarm.*_panic`, `security.video_monitoring.*`, `c2v_navigation.trip_copilot.updated_trip`.
 
 **`energy.high_voltage.battery_state` field 2 is pack capacity, not stored energy.** It reads about 139 kWh at any charge level in recorded data. The recorder stores it in `charge_samples.data` under the key `packEnergyKwh`; the key stays for existing rows, and code reads it as `packCapacityKwh`. `stats.ts` multiplies an SoC change by it to get energy.
 
