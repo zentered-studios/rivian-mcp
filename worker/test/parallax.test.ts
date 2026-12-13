@@ -87,12 +87,14 @@ test('decodeCharging reads the session status enums', () => {
   })
 })
 
-test('decodeCharging reads the time to end of charge from field 2', () => {
-  // Live payload from a 2025 R1S on a Level 1 charger.
-  assert.deepEqual(decodeCharging(RVM_CHARGING_TIME, 'ENgY'), { timeToEndOfChargeS: 3_160 })
-  assert.deepEqual(decodeCharging(RVM_CHARGING_TIME, base64(uint(1, 5_400))), {
-    timeToEndOfChargeS: 5_400,
-  })
+test('decodeCharging reads the minutes to the charge limit from field 2', () => {
+  // Live payloads from a 2025 R1S: 3,160 min on a Level 1 charger, 751 min at 1.4 kW (2026-12-13).
+  assert.deepEqual(decodeCharging(RVM_CHARGING_TIME, 'ENgY'), { timeToEndOfChargeMin: 3_160 })
+  assert.deepEqual(decodeCharging(RVM_CHARGING_TIME, 'EO8F'), { timeToEndOfChargeMin: 751 })
+})
+
+test('decodeCharging does not read the validity enum in field 1 as a time', () => {
+  assert.deepEqual(decodeCharging(RVM_CHARGING_TIME, base64(uint(1, 2))), {})
 })
 
 test('decodeCharging reads the nested battery state', () => {
@@ -106,14 +108,26 @@ test('decodeCharging reads the nested battery state', () => {
   })
 })
 
-test('decodeCharging reads the session breakdown and falls back to integer power', () => {
+test('decodeCharging reads the session breakdown power from field 9 only', () => {
   const payload = base64([...float(1, 12.5), ...float(9, 11.25), ...uint(13, 3)])
   assert.deepEqual(decodeCharging(RVM_CHARGE_BREAKDOWN, payload), {
     totalKwh: 12.5,
     powerKw: 11.25,
     chargingState: 3,
   })
-  assert.deepEqual(decodeCharging(RVM_CHARGE_BREAKDOWN, base64(uint(10, 7))), { powerKw: 7 })
+  // Field 10 is the range rate in km/h. Live payload after a stopped charge: field 10 = 2.
+  assert.deepEqual(decodeCharging(RVM_CHARGE_BREAKDOWN, 'DQAAgD8VzcxMPy3NzEw+MC9AA1ACWgBgAWgI'), {
+    totalKwh: 1,
+    chargingState: 8,
+  })
+})
+
+test('decodeCharging reads a live battery state without a range field', () => {
+  // 2025 R1S, 2026-12-13: two doubles in field 1, then an empty thermal-event field 3.
+  assert.deepEqual(decodeCharging(RVM_BATTERY, 'ChIJAAAAYGYmTkARAAAAgMJxYUAaAA=='), {
+    socPct: 60.3,
+    packEnergyKwh: 139.55,
+  })
 })
 
 test('decodeCharging ignores unknown RVMs and empty payloads', () => {

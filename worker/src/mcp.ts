@@ -510,10 +510,20 @@ export function registerTools(server: McpServer, env: Env): void {
           .then(({ results }) => results),
         env.DB.prepare(BREAKDOWN_SQL)
           .bind(vehicleId, RVM_CHARGE_BREAKDOWN, from, to)
-          .all<{ ts: number; total_kwh: number | null; power_kw: number | null }>()
+          .all<{
+            ts: number
+            total_kwh: number | null
+            power_kw: number | null
+            charging_state: number | null
+          }>()
           .then(({ results }) =>
             results.map(
-              (r): BreakdownSample => ({ ts: r.ts, totalKwh: r.total_kwh, powerKw: r.power_kw }),
+              (r): BreakdownSample => ({
+                ts: r.ts,
+                totalKwh: r.total_kwh,
+                powerKw: r.power_kw,
+                chargingState: r.charging_state,
+              }),
             ),
           ),
         batterySamples(env.DB, vehicleId, from, to),

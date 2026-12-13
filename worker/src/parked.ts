@@ -21,7 +21,7 @@
 
 import { distanceM } from './drive.ts'
 import { missingKm } from './gaps.ts'
-import type { PowerState } from './parallax.ts'
+import { CHARGING_ACTIVE, type PowerState } from './parallax.ts'
 import { type StateEvent, UNKNOWN } from './state-events.ts'
 import { type BatterySample, MIN_DRIVE_M, round } from './stats.ts'
 
@@ -76,6 +76,17 @@ export interface BreakdownSample {
   ts: number
   totalKwh: number | null
   powerKw: number | null
+  /** Breakdown field 13. Power counts only while it is CHARGING_ACTIVE or missing. */
+  chargingState?: number | null
+}
+
+/**
+ * Power reported while charging. The breakdown keeps its last power after a charge stops, and
+ * rows stored before 2026-12-13 can hold the range rate as power, so other states read as 0.
+ */
+export function chargingPowerKw(s: BreakdownSample): number | null {
+  if (s.chargingState != null && s.chargingState !== CHARGING_ACTIVE) return 0
+  return s.powerKw
 }
 
 export interface LatLon {
@@ -415,17 +426,19 @@ export function parkedIntervals(
   return intervals
 }
 
-/** Runs of breakdown samples with power above 0 and no gap over CHARGE_GAP_MS. */
+/** Runs of breakdown samples with charging power above 0 and no gap over CHARGE_GAP_MS. */
 export function chargingRuns(samples: readonly BreakdownSample[]): BreakdownSample[][] {
   const runs: BreakdownSample[][] = []
   let run: BreakdownSample[] = []
   for (const s of samples) {
     const prev = run.at(-1)
-    if (!(s.powerKw !== null && s.powerKw > 0) || (prev && s.ts - prev.ts > CHARGE_GAP_MS)) {
+    const kw = chargingPowerKw(s)
+    const charging = kw !== null && kw > 0
+    if (!charging || (prev && s.ts - prev.ts > CHARGE_GAP_MS)) {
       if (run.length > 1) runs.push(run)
       run = []
     }
-    if (s.powerKw !== null && s.powerKw > 0) run.push(s)
+    if (charging) run.push(s)
   }
   if (run.length > 1) runs.push(run)
   return runs
