@@ -2,8 +2,8 @@
 // Rivian sends an update every 3-7 s; gnssLocation is null in most updates while parked
 // (read-only probe, 2026-10-11). Its gnssError values equal parallax GNSS fields 6 and 8,
 // so the values are SI: speed in m/s, altitude in m.
-// The door lock fields work over HTTP. In the subscription they are not verified live
-// (2026-12-13), so the recorder falls back to the GPS-only query when the server rejects them.
+// The door lock fields work over HTTP and in the subscription (first lock row stored live,
+// 2026-12-13). The recorder still falls back to the GPS-only query when the server rejects them.
 
 import type { Point } from './drive.ts'
 
