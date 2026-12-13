@@ -6,6 +6,7 @@ import type {
   SessionSummary,
   StateValue,
   UserInfo,
+  UserSettings,
   VehicleState,
 } from './rivian-api.ts'
 import {
@@ -94,6 +95,26 @@ export function formatUserInfo(user: UserInfo | null | undefined) {
     .trim()
 }
 
+const M_PER_MI = 1609.344
+
+// The account settings are often null. Without them range and temperature have no known unit.
+function distanceUnit(settings: UserSettings | null | undefined): 'mi' | 'km' | null {
+  const unit = settings?.distanceUnit?.toLowerCase() ?? ''
+  if (unit.startsWith('mi')) return 'mi'
+  if (unit.startsWith('k')) return 'km'
+  return null
+}
+
+function temperatureUnit(settings: UserSettings | null | undefined): '°F' | '°C' | null {
+  const unit = settings?.temperatureUnit?.toLowerCase() ?? ''
+  if (unit.startsWith('f')) return '°F'
+  if (unit.startsWith('c')) return '°C'
+  return null
+}
+
+const UNKNOWN_DISTANCE = ' (km or mi, as set in the vehicle)'
+const UNKNOWN_TEMPERATURE = ' (°C or °F, as set in the vehicle)'
+
 // SNA = the vehicle has no valid estimate, so the minutes value is stale
 function formatTimeToFull(minutes: StateValue, validity: StateValue) {
   if (!((minutes as number) > 0) || validity === 'SNA') return null
@@ -103,9 +124,21 @@ function formatTimeToFull(minutes: StateValue, validity: StateValue) {
   return hours > 0 ? `${hours}h ${mins}m` : `${mins}m`
 }
 
-export function formatVehicleState(input: VehicleState | null | undefined) {
+/**
+ * Vehicle state as text. `settings` holds the account display units; without them range and
+ * cabin temperature print with no unit. Speed (m/s), altitude (m), odometer (m) and capacity
+ * (kWh) have fixed units.
+ */
+export function formatVehicleState(
+  input: VehicleState | null | undefined,
+  settings: UserSettings | null = null,
+) {
   if (!input) return noData('vehicle state')
   const state: VehicleState = input
+  const distance = distanceUnit(settings)
+  const temperature = temperatureUnit(settings)
+  const degrees = (value: StateValue) =>
+    temperature ? `${value}${temperature}` : `${value}${UNKNOWN_TEMPERATURE}`
   const lines: (string | null)[] = []
   const printed = new Set<string>()
 
@@ -140,17 +173,23 @@ export function formatVehicleState(input: VehicleState | null | undefined) {
       printed.add('batteryLimit')
       lines.push(kv('Charge limit', limit, '%'))
     }
-    print('Capacity', 'batteryCapacity')
+    printed.add('batteryCapacity')
+    const capacity = num('batteryCapacity')
+    if (typeof capacity === 'number') lines.push(kv('Capacity', capacity.toFixed(1), ' kWh'))
+    // distanceToEmpty follows the in-vehicle unit and carries no unit itself
     const range = v('distanceToEmpty')
     if (range !== null) {
       printed.add('distanceToEmpty')
-      lines.push(kv('Range', c.bold(fmt(range))))
+      lines.push(kv('Range', c.bold(fmt(range)), distance ? ` ${distance}` : UNKNOWN_DISTANCE))
     }
     if ('vehicleMileage' in state) {
       printed.add('vehicleMileage')
       const raw = num('vehicleMileage')
-      // API returns meters - convert to km for display
-      if (raw !== null) lines.push(kv('Odometer', fmt(raw / 1000), ' km'))
+      // API returns meters
+      if (raw !== null) {
+        if (distance === 'mi') lines.push(kv('Odometer', fmt(raw / M_PER_MI), ' mi'))
+        else lines.push(kv('Odometer', fmt(raw / 1000), ' km'))
+      }
     }
     print('Cell type', 'batteryCellType')
     const lfpCal = v('batteryNeedsLfpCalibration')
@@ -285,12 +324,12 @@ export function formatVehicleState(input: VehicleState | null | undefined) {
     if ('cabinClimateInteriorTemperature' in state) {
       printed.add('cabinClimateInteriorTemperature')
       const temp = v('cabinClimateInteriorTemperature')
-      if (temp !== null) lines.push(kv('Cabin temp', `${temp}°`))
+      if (temp !== null) lines.push(kv('Cabin temp', degrees(temp)))
     }
     if ('cabinClimateDriverTemperature' in state) {
       printed.add('cabinClimateDriverTemperature')
       const temp = v('cabinClimateDriverTemperature')
-      if (temp !== null) lines.push(kv('Driver setpoint', `${temp}°`))
+      if (temp !== null) lines.push(kv('Driver setpoint', degrees(temp)))
     }
     print('Preconditioning', 'cabinPreconditioningStatus')
     print('Preconditioning type', 'cabinPreconditioningType')
@@ -457,7 +496,11 @@ export function formatVehicleState(input: VehicleState | null | undefined) {
     print('Gear', 'gearStatus')
     const speed = num('gnssSpeed')
     printed.add('gnssSpeed')
-    if (speed !== null && speed > 0) lines.push(kv('Speed', fmt(speed)))
+    // gnssSpeed is m/s
+    if (speed !== null && speed > 0) {
+      if (distance === 'mi') lines.push(kv('Speed', fmt(speed * (3600 / M_PER_MI)), ' mph'))
+      else lines.push(kv('Speed', fmt(speed * 3.6), ' km/h'))
+    }
     print('Service mode', 'serviceMode')
     print('Car wash mode', 'carWashMode')
     lines.push('')
@@ -530,7 +573,7 @@ export function formatVehicleState(input: VehicleState | null | undefined) {
     if (loc?.latitude != null && loc.longitude != null) {
       lines.push(section('Location'))
       lines.push(`  ${c.dim('📍')} ${loc.latitude}, ${loc.longitude}`)
-      if (alt !== null && alt !== undefined) lines.push(kv('Altitude', alt))
+      if (alt !== null && alt !== undefined) lines.push(kv('Altitude', alt, ' m'))
       if (bearing !== null && bearing !== undefined)
         lines.push(kv('Heading', `${Math.round(((bearing % 360) + 360) % 360)}°`))
       lines.push('')

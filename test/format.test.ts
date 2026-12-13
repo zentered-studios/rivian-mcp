@@ -122,7 +122,7 @@ describe('formatVehicleState', () => {
 
   test('shows altitude', () => {
     const out = strip(formatVehicleState(vehicleState))
-    assert.match(out, /Altitude\s+52\.3/)
+    assert.match(out, /Altitude\s+52\.3 m$/m)
   })
 
   test('contains all major sections', () => {
@@ -704,5 +704,47 @@ describe('0.0.0 update placeholder', () => {
     const out = strip(formatUserInfo(userInfo))
     assert.equal(out.match(/Software/g)?.length, 1)
     assert.match(out, /Software\s+v2025\.42\.0/)
+  })
+})
+
+describe('vehicle state units', () => {
+  const moving = {
+    ...vehicleState,
+    gnssSpeed: { timeStamp: 't', value: 25 },
+  }
+
+  test('labels capacity, altitude and speed in units the API uses', () => {
+    const out = strip(formatVehicleState(moving))
+    assert.match(out, /Capacity\s+131\.8 kWh$/m)
+    assert.match(out, /Altitude\s+52\.3 m$/m)
+    // 25 m/s
+    assert.match(out, /Speed\s+90 km\/h$/m)
+  })
+
+  test('does not claim a unit for range or cabin temperature without account settings', () => {
+    const out = strip(formatVehicleState(moving))
+    assert.match(out, /Range\s+218 \(km or mi, as set in the vehicle\)$/m)
+    assert.match(out, /Cabin temp\s+22 \(°C or °F, as set in the vehicle\)$/m)
+    assert.match(out, /Driver setpoint\s+21 \(°C or °F, as set in the vehicle\)$/m)
+    assert.match(out, /Odometer\s+24,510 km$/m)
+  })
+
+  test('uses miles and Fahrenheit when the account sets them', () => {
+    const out = strip(
+      formatVehicleState(moving, { distanceUnit: 'MILES', temperatureUnit: 'FAHRENHEIT' }),
+    )
+    assert.match(out, /Range\s+218 mi$/m)
+    assert.match(out, /Odometer\s+15,230 mi$/m)
+    assert.match(out, /Speed\s+56 mph$/m)
+    assert.match(out, /Cabin temp\s+22°F$/m)
+  })
+
+  test('uses km and Celsius when the account sets them', () => {
+    const out = strip(
+      formatVehicleState(moving, { distanceUnit: 'KILOMETERS', temperatureUnit: 'CELSIUS' }),
+    )
+    assert.match(out, /Range\s+218 km$/m)
+    assert.match(out, /Odometer\s+24,510 km$/m)
+    assert.match(out, /Cabin temp\s+22°C$/m)
   })
 })

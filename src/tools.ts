@@ -20,6 +20,15 @@ const SIGNED_IN = 'Requires a signed-in Rivian session and returns an error with
 const FIRST_VEHICLE = 'Reads the first vehicle on the account.'
 const NO_COMMANDS = 'Read-only: sends no command to the vehicle.'
 
+// Fields whose display unit comes from the account settings
+const UNIT_FIELDS = [
+  'distanceToEmpty',
+  'vehicleMileage',
+  'gnssSpeed',
+  'cabinClimateInteriorTemperature',
+  'cabinClimateDriverTemperature',
+]
+
 export function text(str: string) {
   return { content: [{ type: 'text' as const, text: str }] }
 }
@@ -63,7 +72,8 @@ export function registerQueryTools(server: McpServer, ctx: QueryContext): void {
         'location, climate, seat heating and ventilation, steering wheel heat, software versions, and',
         'security and trailer status. Use it for how the vehicle is right now. For an active charge use',
         'rivian_get_charging_session; for past charges use rivian_get_charging_history; for updates use',
-        'rivian_get_ota_status. Distances follow the unit set in the vehicle.',
+        'rivian_get_ota_status. Range and cabin temperature use the account units when Rivian',
+        'returns them and say the unit is the vehicle setting otherwise; capacity is kWh, altitude m.',
         FIRST_VEHICLE,
         SIGNED_IN,
         NO_COMMANDS,
@@ -83,9 +93,14 @@ export function registerQueryTools(server: McpServer, ctx: QueryContext): void {
     ({ properties }) =>
       query(async (s) => {
         const props = properties?.length ? new Set(properties) : undefined
-        return format.formatVehicleState(
-          await rivian.getVehicleState(s, await ctx.vehicleId(s), props),
-        )
+        const vehicleId = await ctx.vehicleId(s)
+        const needsUnits = !props || UNIT_FIELDS.some((f) => props.has(f))
+        // Units are optional detail: a failed settings query leaves them unlabeled
+        const [state, settings] = await Promise.all([
+          rivian.getVehicleState(s, vehicleId, props),
+          needsUnits ? rivian.getUserSettings(s).catch(() => null) : null,
+        ])
+        return format.formatVehicleState(state, settings)
       }),
   )
 

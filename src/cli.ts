@@ -85,11 +85,14 @@ try {
     console.log('')
   } else if (command === 'stats') {
     const vehicleId = await resolveVehicleId()
-    const state = await rivian.getVehicleState(session, vehicleId)
+    const [state, settings] = await Promise.all([
+      rivian.getVehicleState(session, vehicleId),
+      rivian.getUserSettings(session).catch(() => null),
+    ])
     console.log('')
     console.log(`  ${logo()}`)
     console.log('')
-    console.log(formatVehicleState(state))
+    console.log(formatVehicleState(state, settings))
     console.log('')
   } else {
     console.error(c.red(`Unknown command: ${command}`))
