@@ -863,6 +863,7 @@ const DEFAULT_VEHICLE_STATE_PROPERTIES = new Set([
   'gnssAltitude',
   'gnssSpeed',
   'gnssBearing',
+  'geoLocation',
   // Battery & range
   'batteryLevel',
   'batteryLimit',
