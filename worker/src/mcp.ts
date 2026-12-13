@@ -55,6 +55,9 @@ export const km = (m: number) => `${(m / 1000).toFixed(1)} km`
 const kmh = (mps: number) => `${Math.round(mps * 3.6)} km/h`
 export const iso = utcIso
 
+/** What to do after Rivian ends the session. */
+export const RECONNECT = 'Reconnect the Rivian connector.'
+
 /** Shared closing sentence for tools that read only recorded data. */
 export const RECORDED_READ_ONLY =
   'Read-only: it reads recorded data from the recorder database, calls no Rivian API and sends no command to the vehicle.'
@@ -132,6 +135,7 @@ export function registerTools(server: McpServer, env: Env): void {
       if (!vehicle) throw new Error('No vehicles found on your Rivian account.')
       return vehicle.id
     },
+    signIn: RECONNECT,
   })
 
   server.registerTool(

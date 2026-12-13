@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { afterEach, mock, test } from 'node:test'
 import type { McpServer } from '@modelcontextprotocol/server'
 import { emptySession } from '../src/rivian-api.ts'
 import { registerQueryTools } from '../src/tools.ts'
+
+afterEach(() => mock.restoreAll())
 
 test('query tools report unavailable authentication as an MCP tool error', async () => {
   const handlers: (() => Promise<{ isError?: boolean; content: { text: string }[] }>)[] = []
@@ -20,6 +22,7 @@ test('query tools report unavailable authentication as an MCP tool error', async
       throw new Error('Not logged in.')
     },
     vehicleId: async () => 'vehicle',
+    signIn: 'Sign in again.',
   })
   assert.equal(handlers.length, 7)
   for (const handler of handlers) {
@@ -43,6 +46,7 @@ test('query tools report upstream failures as an MCP tool error', async () => {
     vehicleId: async () => {
       throw new Error('No vehicles found.')
     },
+    signIn: 'Sign in again.',
   })
   const result = await handler()
   assert.equal(result.isError, true)
@@ -61,7 +65,11 @@ function registeredTools() {
       tools.set(name, config)
     },
   } as unknown as McpServer
-  registerQueryTools(server, { session: async () => emptySession(), vehicleId: async () => 'v' })
+  registerQueryTools(server, {
+    session: async () => emptySession(),
+    vehicleId: async () => 'v',
+    signIn: 'Sign in again.',
+  })
   return tools
 }
 
@@ -90,4 +98,125 @@ test('rivian_get_vehicle_state rejects names that could alter the query', () => 
   for (const name of ['battery level', 'a }', '{ x', 'x { y }', '1abc', 'a-b', '', 'a\nb']) {
     assert.equal(schema.safeParse({ properties: [name] }).success, false, JSON.stringify(name))
   }
+})
+
+type ToolResult = { isError?: boolean; content: { text: string }[] }
+
+/** Every query tool, called with no arguments against a mocked fetch. */
+async function callAll(response: () => Response): Promise<Map<string, ToolResult>> {
+  const handlers = new Map<string, (args: object) => Promise<ToolResult>>()
+  const server = {
+    registerTool(name: string, _config: unknown, handler: (args: object) => Promise<ToolResult>) {
+      handlers.set(name, handler)
+    },
+  } as unknown as McpServer
+  registerQueryTools(server, {
+    session: async () => ({ ...emptySession(), accessToken: 'a', userSessionToken: 'u' }),
+    vehicleId: async () => 'v',
+    signIn: 'Reconnect the Rivian connector.',
+  })
+  const fetch = mock.method(globalThis, 'fetch', async () => response())
+  const results = new Map<string, ToolResult>()
+  for (const [name, handler] of handlers) results.set(name, await handler({}))
+  assert.ok(fetch.mock.callCount() >= handlers.size)
+  return results
+}
+
+const HTML_404 = () =>
+  new Response('<!DOCTYPE html><html><body><h1>Page not found</h1></body></html>', {
+    status: 404,
+    headers: { 'Content-Type': 'text/html' },
+  })
+
+test('an HTML 404 from Rivian reads as an expired session in every tool, without the page', async () => {
+  const results = await callAll(HTML_404)
+  assert.equal(results.size, 7)
+  for (const [name, result] of results) {
+    assert.equal(result.isError, true, name)
+    assert.equal(
+      result.content[0].text,
+      'Rivian sent an unexpected response (HTTP 404), which usually means the session expired. Reconnect the Rivian connector.',
+      name,
+    )
+    assert.doesNotMatch(result.content[0].text, /<|html/i, name)
+  }
+})
+
+test('an UNAUTHENTICATED GraphQL error reads as an expired session in every tool', async () => {
+  const results = await callAll(
+    () =>
+      new Response(
+        JSON.stringify({
+          data: null,
+          errors: [{ message: 'Unauthenticated', extensions: { code: 'UNAUTHENTICATED' } }],
+        }),
+      ),
+  )
+  for (const [name, result] of results) {
+    assert.equal(result.isError, true, name)
+    assert.equal(
+      result.content[0].text,
+      'Rivian session expired. Reconnect the Rivian connector.',
+      name,
+    )
+  }
+})
+
+test('HTTP 401 reads as an expired session', async () => {
+  const results = await callAll(() => new Response('Unauthorized', { status: 401 }))
+  assert.equal(
+    results.get('rivian_get_user_info')?.content[0].text,
+    'Rivian session expired. Reconnect the Rivian connector.',
+  )
+})
+
+test('a null charging history is an error, not plain text', async () => {
+  const results = await callAll(() => new Response(JSON.stringify({ data: { currentUser: null } })))
+  const history = results.get('rivian_get_charging_history')
+  assert.equal(history?.isError, true)
+  assert.equal(
+    history?.content[0].text,
+    'Rivian returned no charging history, which usually means the session expired. Reconnect the Rivian connector.',
+  )
+  const user = results.get('rivian_get_user_info')
+  assert.equal(user?.isError, true)
+  assert.match(user?.content[0].text ?? '', /^Rivian returned no account data/)
+})
+
+test('a Rivian outage page is reported as unavailable, not as an expired session', async () => {
+  const results = await callAll(
+    () =>
+      new Response('<html>Bad gateway</html>', {
+        status: 502,
+        headers: { 'Content-Type': 'text/html' },
+      }),
+  )
+  for (const [name, result] of results) {
+    assert.equal(result.isError, true, name)
+    assert.equal(
+      result.content[0].text,
+      'Rivian API unavailable (HTTP 502). Try again later.',
+      name,
+    )
+  }
+})
+
+test('a GraphQL validation error keeps its message and is not called an expired session', async () => {
+  const results = await callAll(
+    () =>
+      new Response(
+        JSON.stringify({
+          errors: [
+            {
+              message: 'Cannot query field "nope" on type "VehicleState".',
+              extensions: { code: 'GRAPHQL_VALIDATION_FAILED' },
+            },
+          ],
+        }),
+        { status: 400 },
+      ),
+  )
+  const state = results.get('rivian_get_vehicle_state')
+  assert.equal(state?.isError, true)
+  assert.equal(state?.content[0].text, 'Cannot query field "nope" on type "VehicleState".')
 })

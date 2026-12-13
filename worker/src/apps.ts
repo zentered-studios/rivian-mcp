@@ -9,7 +9,7 @@ import {
 import type { McpServer } from '@modelcontextprotocol/server'
 import { z } from 'zod'
 import * as rivian from '../../src/rivian-api.ts'
-import { errorText, READ_ONLY, text } from '../../src/tools.ts'
+import { errorText, failureText, READ_ONLY, text } from '../../src/tools.ts'
 import html from '../dist/app.html'
 import type {
   ChargeSessionView,
@@ -23,7 +23,7 @@ import type {
 } from './app-data.ts'
 import { batterySamples, DAY_MS, driveWindowSamples } from './battery.ts'
 import { geocodeKey, reverseGeocodeMany } from './geocode.ts'
-import { type DriveRow, iso, km, RECORDED_READ_ONLY, recorder } from './mcp.ts'
+import { type DriveRow, iso, km, RECONNECT, RECORDED_READ_ONLY, recorder } from './mcp.ts'
 import { RVM_BATTERY, RVM_CHARGE_BREAKDOWN } from './parallax.ts'
 import { DAILY_CAPACITY_SQL, STATS_POINTS_SQL } from './queries.ts'
 import {
@@ -108,7 +108,7 @@ export function registerApps(server: McpServer, env: Env): void {
         const view = await statusView(env)
         return { ...text(describeStatus(view)), structuredContent: view }
       } catch (err) {
-        return errorText((err as Error).message)
+        return errorText(failureText(err, RECONNECT))
       }
     },
   )
