@@ -13,6 +13,9 @@ export interface QueryContext {
 
 export const READ_ONLY = { readOnlyHint: true, openWorldHint: true }
 
+// Names go into the GraphQL document, so allow nothing but a field name
+const PROPERTY_NAME = /^[A-Za-z][A-Za-z0-9]*$/
+
 const SIGNED_IN = 'Requires a signed-in Rivian session and returns an error without one.'
 const FIRST_VEHICLE = 'Reads the first vehicle on the account.'
 const NO_COMMANDS = 'Read-only: sends no command to the vehicle.'
@@ -67,7 +70,9 @@ export function registerQueryTools(server: McpServer, ctx: QueryContext): void {
       ].join(' '),
       inputSchema: z.object({
         properties: z
-          .array(z.string())
+          .array(
+            z.string().regex(PROPERTY_NAME, 'Use letters and digits only, starting with a letter.'),
+          )
           .optional()
           .describe(
             'Names of the vehicle state properties to read, for example "batteryLevel" or "doorFrontLeftLocked". Omit or pass an empty array for the full report. An unknown name makes the Rivian API reject the request.',

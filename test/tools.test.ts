@@ -48,3 +48,46 @@ test('query tools report upstream failures as an MCP tool error', async () => {
   assert.equal(result.isError, true)
   assert.equal(result.content[0].text, 'No vehicles found.')
 })
+
+type ToolConfig = {
+  annotations?: { readOnlyHint?: boolean }
+  inputSchema?: { safeParse(value: unknown): { success: boolean } }
+}
+
+function registeredTools() {
+  const tools = new Map<string, ToolConfig>()
+  const server = {
+    registerTool(name: string, config: ToolConfig) {
+      tools.set(name, config)
+    },
+  } as unknown as McpServer
+  registerQueryTools(server, { session: async () => emptySession(), vehicleId: async () => 'v' })
+  return tools
+}
+
+test('every query tool is registered with readOnlyHint true', () => {
+  const tools = registeredTools()
+  assert.equal(tools.size, 7)
+  for (const [name, config] of tools) {
+    assert.equal(config.annotations?.readOnlyHint, true, name)
+  }
+})
+
+test('rivian_get_vehicle_state accepts plain property names', () => {
+  const schema = registeredTools().get('rivian_get_vehicle_state')?.inputSchema
+  assert.ok(schema)
+  assert.equal(schema.safeParse({}).success, true)
+  assert.equal(schema.safeParse({ properties: [] }).success, true)
+  assert.equal(
+    schema.safeParse({ properties: ['batteryLevel', 'doorFrontLeftLocked'] }).success,
+    true,
+  )
+})
+
+test('rivian_get_vehicle_state rejects names that could alter the query', () => {
+  const schema = registeredTools().get('rivian_get_vehicle_state')?.inputSchema
+  assert.ok(schema)
+  for (const name of ['battery level', 'a }', '{ x', 'x { y }', '1abc', 'a-b', '', 'a\nb']) {
+    assert.equal(schema.safeParse({ properties: [name] }).success, false, JSON.stringify(name))
+  }
+})
