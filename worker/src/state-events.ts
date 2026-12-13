@@ -37,6 +37,11 @@ export function mergeDoorLocks(
   return next
 }
 
+/** True when an update carries a lock value for at least one door. */
+export function hasDoorValue(data: VehicleStateData | null | undefined): boolean {
+  return DOORS.some((d) => data?.[d]?.value === 'locked' || data?.[d]?.value === 'unlocked')
+}
+
 /**
  * The vehicle's lock state: `unlocked` when any door is unlocked, `locked` only when all four
  * doors are known and locked, else null. `ts` is the newest door timestamp, the time of the

@@ -535,7 +535,7 @@ test('a rejected lock subscription falls back to GPS only and is not retried', a
   ])
   const status = await t.recorder.status()
   assert.match(status.lastError ?? '', /Lock fields rejected, recording GPS only/)
-  assert.equal(status.lockTracking, false)
+  assert.equal(status.lockRecording.state, 'off')
 
   // An error on the GPS-only subscription is only reported.
   await t.send({ id: 'state:v', type: 'error', payload: [{ message: 'other' }] })
@@ -549,6 +549,45 @@ test('a rejected lock subscription falls back to GPS only and is not retried', a
   // GPS still records drives.
   await openDrive(t, 1_000, 6_000)
   assert.equal(t.internals.states.get('v')?.drive?.id, 'v-6000')
+})
+
+const VALIDATION = [
+  {
+    message: 'Cannot query field "doorFrontLeftLocked" on type "VehicleState".',
+    extensions: { code: 'GRAPHQL_VALIDATION_FAILED' },
+  },
+]
+
+test('a next message with errors on the lock subscription falls back to GPS only', async () => {
+  const t = await setup()
+  await t.send({ type: 'connection_ack' })
+  await t.send({ id: 'state:v', type: 'next', payload: { errors: VALIDATION, data: null } })
+  // The operation stays open after execution errors, so it is completed before the retry.
+  assert.deepEqual(
+    t.sent.filter((m) => m.id === 'state:v').map((m) => m.type),
+    ['subscribe', 'complete', 'subscribe'],
+  )
+  assert.deepEqual(stateSubscriptions(t.sent), [
+    VEHICLE_STATE_LOCK_SUBSCRIPTION,
+    VEHICLE_STATE_SUBSCRIPTION,
+  ])
+  const status = await t.recorder.status()
+  assert.equal(status.lockRecording.state, 'off')
+  assert.match(status.lockRecording.detail ?? '', /GRAPHQL_VALIDATION_FAILED/)
+  assert.match(status.lastError ?? '', /Lock fields rejected/)
+  await openDrive(t, 1_000, 6_000)
+  assert.equal(t.internals.states.get('v')?.drive?.id, 'v-6000')
+})
+
+test('lock recording reads as waiting until a lock value arrives, then on', async () => {
+  const t = await setup()
+  await t.send({ type: 'connection_ack' })
+  assert.equal((await t.recorder.status()).lockRecording.state, 'waiting')
+  // An update without door values does not count.
+  await t.doors([null, null, null, null], 1_000)
+  assert.equal((await t.recorder.status()).lockRecording.state, 'waiting')
+  await t.doors(['locked', null, null, null], 2_000)
+  assert.deepEqual((await t.recorder.status()).lockRecording, { state: 'on', detail: null })
 })
 
 test('lock changes are stored once each, with the vehicle timestamp', async () => {

@@ -29,6 +29,7 @@ import {
   parkedEnergy,
 } from './parked.ts'
 import { BREAKDOWN_SQL, PARKED_DRIVES_SQL, STATE_EVENTS_SQL } from './queries.ts'
+import type { RecorderStatus } from './recorder.ts'
 import type { StateEvent } from './state-events.ts'
 import { MIN_AVG_SPEED_MPS, MIN_DRIVE_M } from './stats.ts'
 import { localIso, timezoneAt, utcIso, zoneAbbreviation } from './timezone.ts'
@@ -160,7 +161,7 @@ export function registerTools(server: McpServer, env: Env): void {
           const name = vehicle?.name ?? vehicle?.model ?? v.vehicleId
           return `${name}: lock ${v.lock ?? 'unknown since restart'}, power ${v.power ?? 'unknown since restart'}`
         }),
-        `Lock recording: ${s.lockTracking ? 'on' : 'off, Rivian rejected the lock fields; GPS only until the recorder restarts'}`,
+        `Lock recording: ${lockRecordingText(s.lockRecording)}`,
       ]
       if (s.lastError) lines.push(`Last error: ${s.lastError}`)
       return text(lines.join('\n'))
@@ -540,4 +541,12 @@ function parkedDrive(r: DriveRow): ParkedDrive {
     startOdometerKm: r.start_odometer_km,
     endOdometerKm: r.end_odometer_km,
   }
+}
+
+/** The lock recording line of recorder_status. */
+export function lockRecordingText(r: RecorderStatus['lockRecording']): string {
+  if (r.state === 'on') return 'on'
+  if (r.state === 'waiting')
+    return `waiting for the first lock value${r.detail ? `; ${r.detail}` : ''}`
+  return `off, GPS only until the recorder restarts${r.detail ? `. ${r.detail}` : ''}`
 }

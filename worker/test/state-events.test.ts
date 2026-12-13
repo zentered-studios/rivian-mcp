@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { type DoorLocks, isNewEvent, mergeDoorLocks, vehicleLock } from '../src/state-events.ts'
+import {
+  type DoorLocks,
+  hasDoorValue,
+  isNewEvent,
+  mergeDoorLocks,
+  vehicleLock,
+} from '../src/state-events.ts'
 
 const at = (ms: number) => new Date(ms).toISOString()
 const field = (value: string | null, ms: number) => ({ timeStamp: at(ms), value })
@@ -62,4 +68,11 @@ test('isNewEvent accepts the first value and later changes only', () => {
   assert.equal(isNewEvent(last, { ts: 5, value: 'unlocked' }), false, 'older replay')
   assert.equal(isNewEvent(last, { ts: 10, value: 'unlocked' }), false, 'same time')
   assert.equal(isNewEvent(last, { ts: 20, value: 'unlocked' }), true)
+})
+
+test('hasDoorValue is true only for a locked or unlocked door value', () => {
+  assert.equal(hasDoorValue(undefined), false)
+  assert.equal(hasDoorValue({ doorFrontLeftLocked: null, gnssLocation: null }), false)
+  assert.equal(hasDoorValue({ doorRearLeftLocked: field('signal_not_available', 1) }), false)
+  assert.equal(hasDoorValue({ doorRearLeftLocked: field('unlocked', 1) }), true)
 })

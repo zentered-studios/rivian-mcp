@@ -51,6 +51,7 @@ import type { PendingAuthorization, PendingLogin } from './pending.ts'
 import { completeSignIn } from './provider.ts'
 import {
   type DoorLocks,
+  hasDoorValue,
   isNewEvent,
   type LockState,
   mergeDoorLocks,
@@ -106,8 +107,11 @@ export interface RecorderStatus {
   openDrives: { vehicleId: string; startedAt: number; distanceM: number }[]
   lastMessageAt: number | null
   lastError: string | null
-  /** False once the server rejected the lock fields: GPS only until the object restarts. */
-  lockTracking: boolean
+  /**
+   * `waiting` until the first lock value since the object started, then `on`. `off` once lock
+   * fields are dropped for the life of the object; `detail` says why.
+   */
+  lockRecording: { state: 'waiting' | 'on' | 'off'; detail: string | null }
   /** Live lock and power state per vehicle; null when unknown since the last restart. */
   vehicleStates: { vehicleId: string; lock: LockState | null; power: PowerState | null }[]
 }
@@ -125,6 +129,10 @@ export class Recorder extends DurableObject<Env> {
   private lastError: string | null = null
   /** Set when the server rejects the lock fields. In memory: a restart tries them again. */
   private lockFieldsRejected = false
+  /** Why the lock fields were dropped, for `recorder_status`. */
+  private lockOffReason: string | null = null
+  /** True once a door lock value arrived since the object started. */
+  private lockValueSeen = false
   /** Vehicles whose current vehicleState subscription asks for the lock fields. */
   private lockSubscriptions = new Set<string>()
 
@@ -242,7 +250,9 @@ export class Recorder extends DurableObject<Env> {
       ),
       lastMessageAt: this.lastMessageAt,
       lastError: this.lastError,
-      lockTracking: !this.lockFieldsRejected,
+      lockRecording: this.lockFieldsRejected
+        ? { state: 'off', detail: this.lockOffReason }
+        : { state: this.lockValueSeen ? 'on' : 'waiting', detail: null },
       vehicleStates: vehicles.map((v) => {
         const s = this.states.get(v.id)
         return {
@@ -385,7 +395,8 @@ export class Recorder extends DurableObject<Env> {
         data?: {
           parallaxMessages?: { payload: string; timestamp: string | number; rvm: string }
           vehicleState?: VehicleStateData
-        }
+        } | null
+        errors?: unknown[]
       }
     }
     if (message.type === 'ping') {
@@ -409,10 +420,15 @@ export class Recorder extends DurableObject<Env> {
         this.subscribeState(ws, vehicle.id, !this.lockFieldsRejected)
       }
     } else if (message.type === 'next' && message.id?.startsWith(STATE_ID_PREFIX)) {
-      await this.onVehicleState(
-        message.id.slice(STATE_ID_PREFIX.length),
-        message.payload?.data?.vehicleState,
-      )
+      const vehicleId = message.id.slice(STATE_ID_PREFIX.length)
+      const errors = message.payload?.errors
+      // GPS in the same message still counts, whatever happened to the lock fields.
+      await this.onVehicleState(vehicleId, message.payload?.data?.vehicleState)
+      if (errors?.length && this.lockSubscriptions.has(vehicleId)) {
+        // Execution errors leave the operation open: end it before the GPS-only retry.
+        ws.send(JSON.stringify({ id: message.id, type: 'complete' }))
+        this.lockQueryFailed(ws, vehicleId, errors)
+      }
     } else if (message.type === 'next' && message.id) {
       const parallax = message.payload?.data?.parallaxMessages
       if (parallax) await this.onParallax(message.id, parallax)
@@ -422,14 +438,23 @@ export class Recorder extends DurableObject<Env> {
         ? message.id.slice(STATE_ID_PREFIX.length)
         : null
       if (vehicleId !== null && this.lockSubscriptions.has(vehicleId)) {
-        // GPS must not depend on the unverified lock fields: drop them until a restart.
-        this.lockFieldsRejected = true
-        this.subscribeState(ws, vehicleId, false)
-        this.lastError = `Lock fields rejected, recording GPS only until the recorder restarts (${message.id}): ${detail}`
+        this.lockQueryFailed(ws, vehicleId, message.payload)
       } else {
         this.lastError = `Subscription error (${message.id}): ${detail}`
       }
     }
+  }
+
+  /**
+   * The lock query failed, in an `error` or in a `next` with errors. GPS must not depend on
+   * the unverified lock fields: resubscribe GPS only and drop them until a restart.
+   */
+  private lockQueryFailed(ws: WebSocket, vehicleId: string, errors: unknown): void {
+    const detail = JSON.stringify(errors).slice(0, 300)
+    this.lockFieldsRejected = true
+    this.lockOffReason = `Rivian rejected the lock fields: ${detail}`
+    this.subscribeState(ws, vehicleId, false)
+    this.lastError = `Lock fields rejected, recording GPS only until the recorder restarts (${STATE_ID_PREFIX}${vehicleId}): ${detail}`
   }
 
   /**
@@ -493,6 +518,7 @@ export class Recorder extends DurableObject<Env> {
     await this.loadStates()
     this.lastMessageAt = Date.now()
     const state = this.state(vehicleId)
+    if (hasDoorValue(data)) this.lockValueSeen = true
     state.doors = mergeDoorLocks(state.doors, data)
     const point = pointFromVehicleState(data)
     if (point) await this.onPoint(vehicleId, point)
