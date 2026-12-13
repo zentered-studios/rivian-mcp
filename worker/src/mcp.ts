@@ -21,15 +21,14 @@ import { geocodeKey, type PlaceInfo, reverseGeocodeMany } from './geocode.ts'
 import { RVM_CHARGE_BREAKDOWN } from './parallax.ts'
 import {
   type BreakdownSample,
-  canCompare,
   DEFAULT_RADIUS_M,
-  describeParked,
   type LatLon,
   MIN_RATE_HOURS,
   type ParkedDrive,
   parkedEnergy,
   type RateFields,
 } from './parked.ts'
+import { canCompare, describeParked } from './parked-answer.ts'
 import { BREAKDOWN_SQL, PARKED_DRIVES_SQL, STATE_EVENTS_SQL } from './queries.ts'
 import type { RecorderStatus } from './recorder.ts'
 import { SILENCE_MS, type StateEvent } from './state-events.ts'

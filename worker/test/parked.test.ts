@@ -3,14 +3,13 @@ import { test } from 'node:test'
 import {
   type BreakdownSample,
   CHARGE_GAP_MS,
-  canCompare,
   chargingRuns,
-  describeParked,
   type ParkedDrive,
   type ParkedInput,
   parkedEnergy,
   parkedIntervals,
 } from '../src/parked.ts'
+import { canCompare, describeParked } from '../src/parked-answer.ts'
 import type { BatterySample } from '../src/stats.ts'
 
 const H = 3_600_000
