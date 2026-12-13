@@ -172,6 +172,8 @@ export interface ChargingSchedule {
 export interface DriversAndKeys {
   vin?: string
   invitedUsers?: {
+    /** ProvisionedUser or UnprovisionedUser */
+    __typename?: string
     firstName?: string | null
     lastName?: string | null
     email: string

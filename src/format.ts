@@ -891,8 +891,7 @@ type InvitedUser = NonNullable<DriversAndKeys['invitedUsers']>[number]
 
 // The query selects roles and devices only on ProvisionedUser, so they tell the two apart
 function isProvisioned(user: InvitedUser) {
-  const typename = (user as { __typename?: string }).__typename
-  if (typename) return typename === 'ProvisionedUser'
+  if (user.__typename) return user.__typename === 'ProvisionedUser'
   return user.roles !== undefined || user.devices !== undefined
 }
 

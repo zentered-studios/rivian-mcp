@@ -651,7 +651,7 @@ describe('missing names and currency', () => {
             devices: [],
           },
         ],
-      } as never),
+      }),
     )
     assert.doesNotMatch(out, /undefined|null|invited/)
     assert.match(out, /Rivera/)
@@ -673,7 +673,7 @@ describe('missing names and currency', () => {
     const out = strip(
       formatDriversAndKeys({
         invitedUsers: [{ __typename: 'UnprovisionedUser', email: 'g@example.com' }],
-      } as never),
+      }),
     )
     assert.match(out, /g@example\.com \(invited\)/)
     assert.doesNotMatch(out, /undefined|null/)
@@ -685,7 +685,7 @@ describe('missing names and currency', () => {
         invitedUsers: [
           { __typename: 'UnprovisionedUser', email: 'g@example.com', status: 'pending' },
         ],
-      } as never),
+      }),
     )
     assert.match(out, /invited, pending/)
   })
