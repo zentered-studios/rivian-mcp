@@ -34,6 +34,7 @@ import {
   withGaps,
 } from './mcp.ts'
 import { RVM_BATTERY, RVM_CHARGE_BREAKDOWN } from './parallax.ts'
+import { chargingPowerKw } from './parked.ts'
 import { DAILY_CAPACITY_SQL, STATS_POINTS_SQL } from './queries.ts'
 import {
   chargeSessions,
@@ -375,8 +376,15 @@ async function chargingView(db: D1Database, days: number, to: number): Promise<C
       .bind(vehicleId, RVM_CHARGE_BREAKDOWN, from - SESSION_GAP_MS)
       .all<{ ts: number; data: string }>()
     const powerSeries: Series = power.flatMap((p) => {
-      const kw = (JSON.parse(p.data) as { powerKw?: number }).powerKw
-      return kw === undefined ? [] : [[p.ts, kw] as [number, number]]
+      const data = JSON.parse(p.data) as { powerKw?: number; chargingState?: number }
+      if (data.powerKw === undefined) return []
+      const kw = chargingPowerKw({
+        ts: p.ts,
+        totalKwh: null,
+        powerKw: data.powerKw,
+        chargingState: data.chargingState,
+      })
+      return kw === null ? [] : [[p.ts, kw] as [number, number]]
     })
     for (const s of chargeSessions(samples)) {
       // A session that ended before the period only appears because of the extra lookback.

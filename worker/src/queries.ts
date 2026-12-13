@@ -64,8 +64,8 @@ SELECT * FROM (SELECT started_at, ended_at, start_lat, start_lon, end_lat, end_l
   ORDER BY started_at LIMIT 1)
 ORDER BY started_at`
 
-/** Binds: vehicle, rvm, from, to. Charge breakdown counter and power, oldest first. */
+/** Binds: vehicle, rvm, from, to. Charge breakdown counter, power and state, oldest first. */
 export const BREAKDOWN_SQL = `SELECT ts, json_extract(data, '$.totalKwh') AS total_kwh,
-  json_extract(data, '$.powerKw') AS power_kw
+  json_extract(data, '$.powerKw') AS power_kw, json_extract(data, '$.chargingState') AS charging_state
 FROM charge_samples WHERE vehicle_id = ?1 AND rvm = ?2 AND ts BETWEEN ?3 AND ?4
 ORDER BY ts`

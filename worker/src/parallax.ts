@@ -1,7 +1,8 @@
 // Decoders for Rivian Parallax messages: base64-encoded protobuf payloads.
-// Field numbers follow bretterer/rivian-python-client parallax.py. GNSS, power and
-// odometer were confirmed live on a 2025 R1S (2026-10-09); the charging fields are not
-// confirmed yet, so the recorder also stores the raw payloads.
+// Field numbers follow bretterer/rivian-python-client (src/rivian/parallax/proto, read
+// 2026-12-13). GNSS, power and odometer were confirmed live on a 2025 R1S (2026-10-09). The
+// charging fields were checked against payloads the recorder stored in D1 (2026-12-13); the
+// recorder keeps storing the raw payloads.
 
 export const RVM_GNSS = 'dynamics.vehicle.gnss'
 export const RVM_POWER = 'vehicle.power.state'
@@ -93,6 +94,7 @@ export function decodeGnss(payload: string): Gnss | null {
 }
 
 export type PowerState = 'sleep' | 'standby' | 'ready' | 'go'
+// Upstream also names 5 vehicle_reset, 6 ota_update and 7 shutdown; those read as standby.
 const POWER_STATES: Record<number, PowerState> = { 1: 'sleep', 2: 'standby', 3: 'ready', 4: 'go' }
 
 export function decodePowerState(payload: string): PowerState | null {
@@ -109,6 +111,9 @@ export function decodeOdometerKm(payload: string): number | null {
 
 export type ChargingData = Record<string, number>
 
+/** Charging state (status field 2, breakdown field 13) while energy flows into the pack. */
+export const CHARGING_ACTIVE = 3
+
 const round = (n: number, digits: number) => Number(n.toFixed(digits))
 
 /** Drops undefined values, so a missing field never appears as a key. */
@@ -118,14 +123,20 @@ function defined(data: Record<string, number | undefined>): ChargingData {
 
 /**
  * Decodes a charging RVM payload. Returns null for an unknown RVM or an empty payload.
- * - status: 1 plug connection, 2 display status, 3 EVSE type (enums, meanings unknown)
- * - time estimation: 2 seconds to end of charge (live on a 2025 R1S, 2026-10-10);
- *   upstream reads 1, kept as a fallback
- * - battery state: nested message 1 with 1 SoC % and 2 pack capacity kWh (doubles), 3 range km
- *   (float). Field 2 is capacity, not stored energy: it reads about 139 kWh at any SoC in
- *   recorded data. The output key stays packEnergyKwh because stored D1 rows use it.
- * - charge session breakdown: 1 total kWh and 9 power kW (floats), 13 charging state enum;
- *   10 is an integer power that upstream uses when 9 is missing
+ * - status: 1 connection state (1 disconnected, 2 connected), 2 charging state (the
+ *   CHARGING_STATE enum: 3 active, 4 complete, 8 user stopped, 17 waiting on charger), 3 EVSE
+ *   type (meaning unknown). The stored keys keep their old names, plugConnectionStatus and
+ *   displayStatus.
+ * - time estimation: 2 minutes to the charge limit. Field 1 is a validity enum, not a time.
+ *   Rows stored before 2026-12-13 name it timeToEndOfChargeS but hold minutes too: field 7 of
+ *   the session breakdown, minutes upstream, matched it in the same minute.
+ * - battery state: nested message 1 with 1 SoC % and 2 pack capacity kWh (doubles). Field 2 is
+ *   capacity, not stored energy: it reads about 139 kWh at any SoC in recorded data. The output
+ *   key stays packEnergyKwh because stored D1 rows use it. Upstream defines no nested field 3,
+ *   and none of 10,337 stored payloads had one; rangeKm is read in case a vehicle sends it.
+ * - charge session breakdown: 1 total kWh and 9 power kW (floats), 13 charging state enum. Field
+ *   10 is the range rate in km/h, not power. Power and totals persist after a charge stops, so
+ *   readers count power only while chargingState is CHARGING_ACTIVE.
  */
 export function decodeCharging(rvm: string, payload: string): ChargingData | null {
   if (!payload || !CHARGING_RVMS.includes(rvm)) return null
@@ -138,7 +149,7 @@ export function decodeCharging(rvm: string, payload: string): ChargingData | nul
     })
   }
   if (rvm === RVM_CHARGING_TIME) {
-    return defined({ timeToEndOfChargeS: numberField(fields, 2, 0) ?? numberField(fields, 1, 0) })
+    return defined({ timeToEndOfChargeMin: numberField(fields, 2, 0) })
   }
   if (rvm === RVM_BATTERY) {
     const nested = fields.find((f) => f.field === 1 && f.wire === 2)?.value
@@ -155,7 +166,7 @@ export function decodeCharging(rvm: string, payload: string): ChargingData | nul
     })
   }
   const total = numberField(fields, 1, 5)
-  const power = numberField(fields, 9, 5) ?? numberField(fields, 10, 0)
+  const power = numberField(fields, 9, 5)
   return defined({
     totalKwh: total === undefined ? undefined : round(total, 3),
     powerKw: power === undefined ? undefined : round(power, 2),

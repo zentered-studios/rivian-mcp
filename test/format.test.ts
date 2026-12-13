@@ -125,6 +125,27 @@ describe('formatVehicleState', () => {
     assert.match(out, /Altitude\s+52\.3 m$/m)
   })
 
+  test('shows the saved place name in Location, not in Other', () => {
+    const geoLocation = { timeStamp: '2025-11-15T18:32:10.123Z', value: 'Home' }
+    const out = strip(formatVehicleState({ ...vehicleState, geoLocation }))
+    assert.match(out, /Location[\s\S]*Place\s+Home$/m)
+    assert.doesNotMatch(out, /geoLocation/)
+  })
+
+  test('shows the saved place name without GPS', () => {
+    const out = strip(
+      formatVehicleState({ geoLocation: { timeStamp: '2025-11-15T18:32:10.123Z', value: 'Work' } }),
+    )
+    assert.match(out, /Location[\s\S]*Place\s+Work$/m)
+  })
+
+  test('hides an empty saved place name', () => {
+    const out = strip(
+      formatVehicleState({ ...vehicleState, geoLocation: { timeStamp: '', value: '' } }),
+    )
+    assert.doesNotMatch(out, /Place/)
+  })
+
   test('contains all major sections', () => {
     const out = strip(formatVehicleState(vehicleState))
     for (const heading of [

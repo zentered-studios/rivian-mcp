@@ -563,19 +563,23 @@ export function formatVehicleState(
     lines.push('')
   }
 
-  // Location (with altitude)
-  if ('gnssLocation' in state || 'gnssAltitude' in state) {
+  // Location (with altitude and the saved place name, such as "Home")
+  if ('gnssLocation' in state || 'gnssAltitude' in state || 'geoLocation' in state) {
     printed.add('gnssLocation')
     printed.add('gnssAltitude')
     printed.add('gnssBearing')
+    printed.add('geoLocation')
     const loc = state.gnssLocation
     const alt = state.gnssAltitude?.value
     const bearing = num('gnssBearing')
-    if (loc?.latitude != null && loc.longitude != null) {
+    const place = str('geoLocation')
+    const hasFix = loc?.latitude != null && loc.longitude != null
+    if (hasFix || place) {
       lines.push(section('Location'))
-      lines.push(`  ${c.dim('📍')} ${loc.latitude}, ${loc.longitude}`)
-      if (alt !== null && alt !== undefined) lines.push(kv('Altitude', alt, ' m'))
-      if (bearing !== null && bearing !== undefined)
+      if (hasFix) lines.push(`  ${c.dim('📍')} ${loc.latitude}, ${loc.longitude}`)
+      if (place) lines.push(kv('Place', place))
+      if (hasFix && alt !== null && alt !== undefined) lines.push(kv('Altitude', alt, ' m'))
+      if (hasFix && bearing !== null && bearing !== undefined)
         lines.push(kv('Heading', `${Math.round(((bearing % 360) + 360) % 360)}°`))
       lines.push('')
     }

@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import {
   type BreakdownSample,
   CHARGE_GAP_MS,
+  chargingPowerKw,
   chargingRuns,
   type ParkedDrive,
   type ParkedInput,
@@ -353,6 +354,35 @@ test('a rate needs two hours of battery coverage', () => {
     describeParked(result, () => null),
     /too little for a rate/,
   )
+})
+
+test('chargingRuns count power only while the charging state is active', () => {
+  const sample = (ts: number, powerKw: number, chargingState?: number): BreakdownSample => ({
+    ts,
+    totalKwh: 1,
+    powerKw,
+    chargingState,
+  })
+  // Stopped (8) and ready (1) samples keep a stale power value; they are not charging.
+  const runs = chargingRuns([
+    sample(0, 2, 8),
+    sample(MIN, 2, 8),
+    sample(2 * MIN, 1.4, 3),
+    sample(3 * MIN, 1.4, 3),
+    sample(4 * MIN, 1.4, 1),
+    sample(5 * MIN, 1.4, 1),
+    sample(6 * MIN, 1.4),
+    sample(7 * MIN, 1.4),
+  ])
+  assert.deepEqual(
+    runs.map((r) => r.map((s) => s.ts)),
+    [
+      [2 * MIN, 3 * MIN],
+      [6 * MIN, 7 * MIN],
+    ],
+  )
+  assert.equal(chargingPowerKw(sample(0, 2, 8)), 0)
+  assert.equal(chargingPowerKw(sample(0, 1.4, 3)), 1.4)
 })
 
 test('chargingRuns split on a gap and on zero power', () => {
