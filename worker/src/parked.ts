@@ -16,6 +16,8 @@
 // minutes while charging, hours apart while asleep, so a pack figure uses whole intervals between
 // two battery samples. An interval counts only when one bucket and one parked stretch cover it
 // completely; one that spans a drive or a change of lock or charging state is left out.
+// Awake buckets apply the same rules by power state instead of lock state: awake is ready or go,
+// asleep is sleep or standby, and time with an unknown power state gets no awake bucket.
 
 import { distanceM } from './drive.ts'
 import { missingKm } from './gaps.ts'
@@ -48,6 +50,7 @@ const HOUR_MS = 3_600_000
 
 export type LockBucket = 'locked' | 'unlocked' | 'unknown'
 export type PowerBucket = PowerState | 'unknown'
+export type AwakeState = 'awake' | 'asleep'
 
 export interface ParkedDrive {
   startedAt: number
@@ -95,11 +98,8 @@ export interface ParkedInput {
   place?: (LatLon & { radiusM: number }) | null
 }
 
-export interface ParkedBucket {
-  lock: LockBucket
-  charging: boolean
+export interface RateFields {
   hours: number
-  powerHours: Partial<Record<PowerBucket, number>>
   /** Energy from the charger, from the session counter. Null while not charging. */
   deliveredKwh: number | null
   /** Change of energy in the pack over the covered intervals. */
@@ -115,6 +115,18 @@ export interface ParkedBucket {
   drainKw: number | null
   /** Bound on packKw from the SoC resolution: one step per run of covered intervals. */
   packErrorKw: number | null
+}
+
+export interface ParkedBucket extends RateFields {
+  lock: LockBucket
+  charging: boolean
+  powerHours: Partial<Record<PowerBucket, number>>
+}
+
+/** Parked time by power state across lock states: awake is ready or go, asleep sleep or standby. */
+export interface AwakeBucket extends RateFields {
+  state: AwakeState
+  charging: boolean
 }
 
 export interface ParkedPlace extends LatLon {
@@ -137,6 +149,8 @@ export interface ParkedEnergy {
   /** Known lock values (locked or unlocked) recorded inside the period. */
   lockEvents: number
   buckets: ParkedBucket[]
+  /** The same parked time by awake or asleep; unknown power states are left out. */
+  awakeBuckets: AwakeBucket[]
 }
 
 interface Interval {
@@ -193,77 +207,22 @@ export function parkedEnergy(input: ParkedInput): ParkedEnergy {
       }
     : null
 
-  const totals = new Map<string, Totals>()
-  const totalsFor = (s: Segment) => {
-    const key = bucketKey(s)
-    let t = totals.get(key)
-    if (!t) {
-      t = { hours: 0, powerHours: {}, deliveredKwh: 0, packKwh: 0, packMs: 0, errorKwh: 0 }
-      totals.set(key, t)
-    }
-    return t
-  }
-  for (const s of chosen) {
-    const t = totalsFor(s)
-    const hours = (s.end - s.start) / HOUR_MS
-    t.hours += hours
-    t.powerHours[s.power] = (t.powerHours[s.power] ?? 0) + hours
-  }
-
-  // Counter increases inside one run, spread over the segments by time.
-  for (const run of runs) {
-    let top: number | null = null
-    let lastTs = 0
-    for (const sample of run) {
-      if (sample.totalKwh === null) continue
-      const added = counterStep(top, sample.totalKwh)
-      if (top !== null && added > 0) {
-        const span = sample.ts - lastTs
-        for (const { segment, ms } of overlaps(chosen, lastTs, sample.ts)) {
-          totalsFor(segment).deliveredKwh += (added * ms) / span
-        }
-      }
-      top =
-        top === null || top - sample.totalKwh > RESET_DROP_KWH
-          ? sample.totalKwh
-          : Math.max(top, sample.totalKwh)
-      lastTs = sample.ts
-    }
-  }
-
-  // Whole battery intervals inside one bucket and one parked stretch.
-  let chainEnd: BatterySample | null = null
-  let chainKey: string | null = null
-  const battery = input.battery
-  for (let i = 1; i < battery.length; i++) {
-    const a = battery[i - 1]
-    const b = battery[i]
-    const pack = b.packCapacityKwh ?? a.packCapacityKwh
-    if (pack === null || b.ts <= a.ts) continue
-    const covered = overlaps(chosen, a.ts, b.ts)
-    const key = covered.length > 0 ? bucketKey(covered[0].segment) : null
-    const coveredMs = covered.reduce((sum, c) => sum + c.ms, 0)
-    if (
-      key === null ||
-      coveredMs !== b.ts - a.ts ||
-      covered.some((c) => bucketKey(c.segment) !== key)
-    ) {
-      continue
-    }
-    const t = totalsFor(covered[0].segment)
-    t.packKwh += ((b.socPct - a.socPct) / 100) * pack
-    t.packMs += b.ts - a.ts
-    // Within one unbroken run of intervals the steps telescope: one step of error per run.
-    if (chainEnd !== a || chainKey !== key) t.errorKwh += (SOC_STEP_PCT / 100) * pack
-    chainEnd = b
-    chainKey = key
-  }
-
+  const totals = accumulate(chosen, runs, input.battery, bucketKey)
   const buckets: ParkedBucket[] = []
   for (const lock of ['locked', 'unlocked', 'unknown'] as const) {
     for (const charging of [false, true]) {
       const t = totals.get(bucketKey({ lock, charging }))
-      if (t && t.hours > 0) buckets.push(bucket(lock, charging, t))
+      if (t && t.hours > 0) {
+        buckets.push({ lock, charging, ...rateFields(charging, t), powerHours: powerHours(t) })
+      }
+    }
+  }
+  const awakeTotals = accumulate(chosen, runs, input.battery, awakeKey)
+  const awakeBuckets: AwakeBucket[] = []
+  for (const state of ['awake', 'asleep'] as const) {
+    for (const charging of [false, true]) {
+      const t = awakeTotals.get(`${state} ${charging}`)
+      if (t && t.hours > 0) awakeBuckets.push({ state, charging, ...rateFields(charging, t) })
     }
   }
   const parkedHours = sumHours(chosen)
@@ -281,7 +240,88 @@ export function parkedEnergy(input: ParkedInput): ParkedEnergy {
     ),
     lockEvents: input.lock.filter((e) => e.ts >= from && e.ts <= to && e.value !== UNKNOWN).length,
     buckets,
+    awakeBuckets,
   }
+}
+
+/**
+ * Hours, delivered energy and pack change per key. A key of null leaves the segment out.
+ * Delivered energy is spread over the segments by time; a battery interval counts only when
+ * segments of one key cover it completely.
+ */
+function accumulate(
+  chosen: readonly Segment[],
+  runs: readonly BreakdownSample[][],
+  battery: readonly BatterySample[],
+  keyOf: (s: Segment) => string | null,
+): Map<string, Totals> {
+  const totals = new Map<string, Totals>()
+  const totalsFor = (key: string) => {
+    let t = totals.get(key)
+    if (!t) {
+      t = { hours: 0, powerHours: {}, deliveredKwh: 0, packKwh: 0, packMs: 0, errorKwh: 0 }
+      totals.set(key, t)
+    }
+    return t
+  }
+  for (const s of chosen) {
+    const key = keyOf(s)
+    if (key === null) continue
+    const t = totalsFor(key)
+    const hours = (s.end - s.start) / HOUR_MS
+    t.hours += hours
+    t.powerHours[s.power] = (t.powerHours[s.power] ?? 0) + hours
+  }
+
+  // Counter increases inside one run, spread over the segments by time.
+  for (const run of runs) {
+    let top: number | null = null
+    let lastTs = 0
+    for (const sample of run) {
+      if (sample.totalKwh === null) continue
+      const added = counterStep(top, sample.totalKwh)
+      if (top !== null && added > 0) {
+        const span = sample.ts - lastTs
+        for (const { segment, ms } of overlaps(chosen, lastTs, sample.ts)) {
+          const key = keyOf(segment)
+          if (key !== null) totalsFor(key).deliveredKwh += (added * ms) / span
+        }
+      }
+      top =
+        top === null || top - sample.totalKwh > RESET_DROP_KWH
+          ? sample.totalKwh
+          : Math.max(top, sample.totalKwh)
+      lastTs = sample.ts
+    }
+  }
+
+  // Whole battery intervals inside one key and one parked stretch.
+  let chainEnd: BatterySample | null = null
+  let chainKey: string | null = null
+  for (let i = 1; i < battery.length; i++) {
+    const a = battery[i - 1]
+    const b = battery[i]
+    const pack = b.packCapacityKwh ?? a.packCapacityKwh
+    if (pack === null || b.ts <= a.ts) continue
+    const covered = overlaps(chosen, a.ts, b.ts)
+    const key = covered.length > 0 ? keyOf(covered[0].segment) : null
+    const coveredMs = covered.reduce((sum, c) => sum + c.ms, 0)
+    if (
+      key === null ||
+      coveredMs !== b.ts - a.ts ||
+      covered.some((c) => keyOf(c.segment) !== key)
+    ) {
+      continue
+    }
+    const t = totalsFor(key)
+    t.packKwh += ((b.socPct - a.socPct) / 100) * pack
+    t.packMs += b.ts - a.ts
+    // Within one unbroken run of intervals the steps telescope: one step of error per run.
+    if (chainEnd !== a || chainKey !== key) t.errorKwh += (SOC_STEP_PCT / 100) * pack
+    chainEnd = b
+    chainKey = key
+  }
+  return totals
 }
 
 /**
@@ -294,20 +334,21 @@ export function counterStep(top: number | null, value: number): number {
   return Math.max(0, value - top)
 }
 
-function bucket(lock: LockBucket, charging: boolean, t: Totals): ParkedBucket {
+function powerHours(t: Totals): ParkedBucket['powerHours'] {
+  const out: ParkedBucket['powerHours'] = {}
+  for (const [power, hours] of Object.entries(t.powerHours)) {
+    out[power as PowerBucket] = round(hours, 2)
+  }
+  return out
+}
+
+function rateFields(charging: boolean, t: Totals): RateFields {
   const packHours = t.packMs / HOUR_MS
   const rated = packHours >= MIN_RATE_HOURS
   const packKw = rated ? t.packKwh / packHours : null
   const deliveredKw = charging && t.hours >= MIN_RATE_HOURS ? t.deliveredKwh / t.hours : null
-  const powerHours: ParkedBucket['powerHours'] = {}
-  for (const [power, hours] of Object.entries(t.powerHours)) {
-    powerHours[power as PowerBucket] = round(hours, 2)
-  }
   return {
-    lock,
-    charging,
     hours: round(t.hours, 2),
-    powerHours,
     deliveredKwh: charging ? round(t.deliveredKwh, 2) : null,
     packKwh: round(t.packKwh, 2),
     packHours: round(packHours, 2),
@@ -473,6 +514,17 @@ function overlaps(
 }
 
 const bucketKey = (s: { lock: LockBucket; charging: boolean }) => `${s.lock} ${s.charging}`
+const AWAKE: Record<PowerBucket, AwakeState | null> = {
+  sleep: 'asleep',
+  standby: 'asleep',
+  ready: 'awake',
+  go: 'awake',
+  unknown: null,
+}
+const awakeKey = (s: Segment) => {
+  const state = AWAKE[s.power]
+  return state === null ? null : `${state} ${s.charging}`
+}
 const sumHours = (all: readonly Segment[]) =>
   all.reduce((sum, s) => sum + (s.end - s.start) / HOUR_MS, 0)
 

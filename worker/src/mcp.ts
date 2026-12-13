@@ -28,6 +28,7 @@ import {
   MIN_RATE_HOURS,
   type ParkedDrive,
   parkedEnergy,
+  type RateFields,
 } from './parked.ts'
 import { BREAKDOWN_SQL, PARKED_DRIVES_SQL, STATE_EVENTS_SQL } from './queries.ts'
 import type { RecorderStatus } from './recorder.ts'
@@ -557,21 +558,32 @@ export function registerTools(server: McpServer, env: Env): void {
           buckets: result.buckets.map((b) => ({
             lock: b.lock,
             charging: b.charging,
-            hours: b.hours,
             power_hours: b.powerHours,
-            delivered_kwh: b.deliveredKwh,
-            pack_kwh: b.packKwh,
-            pack_hours: b.packHours,
-            delivered_kw: b.deliveredKw,
-            pack_kw: b.packKw,
-            overhead_kw: b.overheadKw,
-            drain_kw: b.drainKw,
-            pack_error_kw: b.packErrorKw,
+            ...rateJson(b),
+          })),
+          awake_buckets: result.awakeBuckets.map((b) => ({
+            state: b.state,
+            charging: b.charging,
+            ...rateJson(b),
           })),
         },
       }
     },
   )
+}
+
+function rateJson(b: RateFields) {
+  return {
+    hours: b.hours,
+    delivered_kwh: b.deliveredKwh,
+    pack_kwh: b.packKwh,
+    pack_hours: b.packHours,
+    delivered_kw: b.deliveredKw,
+    pack_kw: b.packKw,
+    overhead_kw: b.overheadKw,
+    drain_kw: b.drainKw,
+    pack_error_kw: b.packErrorKw,
+  }
 }
 
 function parkedDrive(r: DriveRow): ParkedDrive {

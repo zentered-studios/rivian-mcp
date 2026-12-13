@@ -14,6 +14,14 @@ type Result = {
     unrecorded: { from: string; to: string; km: number; hours: number }[]
     comparable: boolean
     buckets: { lock: string; charging: boolean; hours: number; drain_kw: number | null }[]
+    awake_buckets: {
+      state: string
+      charging: boolean
+      hours: number
+      pack_hours: number
+      drain_kw: number | null
+      pack_error_kw: number | null
+    }[]
   }
 }
 type Handler = (args: Record<string, unknown>) => Promise<Result>
@@ -94,6 +102,24 @@ test('get_parked_energy compares locked and unlocked drain', async () => {
   )
   assert.equal(out.structuredContent?.comparable, true)
   assert.doesNotMatch(out.content[0].text, /Not enough lock data|No lock state/)
+})
+
+test('get_parked_energy rates awake and asleep time', async () => {
+  const { call, event } = setup()
+  event.run('v1', 'power', DAY0 - H, 'sleep')
+  const out = await call({ since: '2026-11-01', until: '2026-11-01' })
+  assert.deepEqual(
+    out.structuredContent?.awake_buckets.map((b) => [
+      b.state,
+      b.charging,
+      b.hours,
+      b.pack_hours,
+      b.drain_kw,
+      b.pack_error_kw,
+    ]),
+    // 0.5 % of 139 kWh over 18 h, one 0.139 kWh step.
+    [['asleep', false, 24, 18, 0.039, 0.008]],
+  )
 })
 
 test('get_parked_energy wants both lat and lon', async () => {

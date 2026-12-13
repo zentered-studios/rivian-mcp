@@ -206,6 +206,50 @@ test('hours per power state are reported inside each bucket', () => {
   assert.deepEqual(result.buckets[1].powerHours, { ready: 6 })
 })
 
+test('awake and asleep time get their own rates, across lock states', () => {
+  const input = scenario()
+  input.power = [
+    { ts: -1 * H, value: 'sleep' },
+    { ts: 2 * H, value: 'ready' },
+    { ts: 8 * H, value: 'standby' },
+  ]
+  const result = parkedEnergy(input)
+  assert.deepEqual(result.awakeBuckets, [
+    {
+      state: 'awake',
+      charging: true,
+      hours: 6,
+      deliveredKwh: 7.56,
+      packKwh: 6.3,
+      packHours: 6,
+      deliveredKw: 1.26,
+      packKw: 1.05,
+      overheadKw: 0.21,
+      drainKw: null,
+      packErrorKw: 0.023,
+    },
+    {
+      state: 'asleep',
+      charging: false,
+      hours: 31,
+      // 0-2 h, 8-20 h (the lock changes at 10 h and 12 h do not break it) and 32-47 h.
+      deliveredKwh: null,
+      packKwh: -1.68,
+      packHours: 29,
+      deliveredKw: null,
+      packKw: -0.058,
+      overheadKw: null,
+      drainKw: 0.058,
+      // Three unbroken runs, one 0.14 kWh step each, over 29 h.
+      packErrorKw: 0.014,
+    },
+  ])
+})
+
+test('time with an unknown power state gets no awake or asleep rate', () => {
+  assert.deepEqual(parkedEnergy(scenario()).awakeBuckets, [])
+})
+
 test('delivered energy survives a counter reset between sessions', () => {
   const breakdown: BreakdownSample[] = [5, 5.5, 0.2, 0.7].map((totalKwh, i) => ({
     ts: H + i * MIN,
