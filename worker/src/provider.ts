@@ -7,6 +7,13 @@ import {
   type OAuthProviderOptions,
 } from '@cloudflare/workers-oauth-provider'
 
+/**
+ * A grant lives while the client uses it: each refresh moves its expiry this far ahead.
+ * The library default is a fixed 30 days from sign-in, which forced a new Rivian sign-in
+ * every month even with a working recording session.
+ */
+const GRANT_IDLE_TTL_S = 30 * 24 * 60 * 60
+
 /** The one scope this server grants. */
 export const SCOPE = 'mcp'
 /** Every grant belongs to the one owner account (`ownerEmail` in logins.ts). */
@@ -30,6 +37,7 @@ export function providerOptions(
     clientRegistrationEndpoint: '/oauth/register',
     scopesSupported: [SCOPE],
     requiredScopes: [SCOPE],
+    refreshTokenIdleTTL: GRANT_IDLE_TTL_S,
     resourceMetadata: { resource: `${origin}/mcp`, resource_name: 'Rivian' },
   }
 }
