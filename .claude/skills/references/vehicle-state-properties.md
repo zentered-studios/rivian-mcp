@@ -258,6 +258,8 @@ Record fields (`FloatValueRecord` / `StringValueRecord`) use `{ value updatedAt 
 
 I have not verified populated values. No session was active during the Oct 2026 probe.
 
+**Live check needed:** record `rangeAddedThisSession` and `timeRemaining` during a session that returns data, next to `distanceToEmpty` and `timeToEndOfCharge` from vehicle state, to confirm their units. Until then `formatChargingSession` prints both with "(unit unconfirmed)".
+
 ## Charging History (`getCompletedSessionSummariesV2`)
 
 The v1 `getCompletedSessionSummaries` still validates but returns `[]` (Oct 2026). Use V2:

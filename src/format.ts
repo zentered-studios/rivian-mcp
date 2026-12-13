@@ -667,6 +667,8 @@ function rounded(entry: { value: unknown } | null | undefined, digits: number) {
   return { value: Math.round(value * factor) / factor }
 }
 
+const UNCONFIRMED = ' (unit unconfirmed)'
+
 export function formatChargingSession(
   data: LiveChargingSession | null,
   state: VehicleState | null = null,
@@ -686,11 +688,12 @@ export function formatChargingSession(
     lines.push(`  ${bar(rounded)}  ${c.bold(`${rounded}%`)}`)
   }
   add('Power', rounded(data.power, 1), ' kW')
-  add('Range added', rounded(data.rangeAddedThisSession, 1), ' miles')
+  // No live session has confirmed the units of range added or time remaining
+  add('Range added', rounded(data.rangeAddedThisSession, 1), UNCONFIRMED)
   add('Energy charged', rounded(data.totalChargedEnergy, 1), ' kWh')
   add('Current', rounded(data.current, 1), ' A')
   if (data.timeElapsed) lines.push(kv('Time elapsed', data.timeElapsed))
-  add('Time remaining', rounded(data.timeRemaining, 0), ' min')
+  add('Time remaining', rounded(data.timeRemaining, 0), UNCONFIRMED)
 
   if (data.isRivianCharger) lines.push(kv('Network', c.green('Rivian Adventure Network')))
   if (data.isFreeSession) {

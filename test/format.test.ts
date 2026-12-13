@@ -645,8 +645,9 @@ describe('live charging session rounding', () => {
     assert.match(out, /Power\s+11\.2 kW/)
     assert.match(out, /Current\s+47 A/)
     assert.match(out, /Energy charged\s+7\.9 kWh/)
-    assert.match(out, /Range added\s+12\.3 miles/)
-    assert.match(out, /Time remaining\s+42 min/)
+    assert.match(out, /Range added\s+12\.3 \(unit unconfirmed\)$/m)
+    assert.match(out, /Time remaining\s+42 \(unit unconfirmed\)$/m)
+    assert.doesNotMatch(out, /miles|min\b/)
     assert.doesNotMatch(out, /\d\.\d{3}/)
   })
 
