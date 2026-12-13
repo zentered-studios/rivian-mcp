@@ -44,7 +44,7 @@ All HTTP requests have a 30-second timeout. Failed requests are not automaticall
 1. `createCsrfToken(session)` → gets `csrfToken` + `appSessionToken`
 2. `login(session, email, password)` → `{ mfa: true|false }`
    - `mfa: true` → OTP sent → `validateOtp(session, email, code)`
-3. Gateway queries use `A-Sess` + `U-Sess`; charging queries use `U-Sess` + `Authorization: Bearer <accessToken>`
+3. Every query goes to the gateway with `A-Sess` + `U-Sess` (`authHeaders()`)
 4. The local session persists to `~/.rivian-mcp/session.json` and is reused for at most 90 days (`SESSION_MAX_AGE_MS` in `src/session.ts`). Rivian can expire it sooner. The Worker stores sessions in its Recorder Durable Object instead.
 5. `exportSession(session)` / `restoreSession(session, saved)` - serialize/restore state
 6. `isAuthenticated(session)` / `needsOtp(session)` - check status
