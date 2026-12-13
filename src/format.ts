@@ -8,7 +8,17 @@ import type {
   UserInfo,
   VehicleState,
 } from './rivian-api.ts'
-import { bar, c, closureStatus, kv, section, table, tireDiagram, vehicleDiagram } from './ui.ts'
+import {
+  bar,
+  c,
+  closureStatus,
+  kv,
+  lockSummary,
+  section,
+  table,
+  tireDiagram,
+  vehicleDiagram,
+} from './ui.ts'
 
 function fmt(n: unknown) {
   return Number(n).toLocaleString('en-US', { maximumFractionDigits: 0 })
@@ -189,6 +199,7 @@ export function formatVehicleState(state: VehicleState) {
   if (hasDoors) {
     lines.push(section('Doors'))
     lines.push(vehicleDiagram(doorData))
+    lines.push(`  ${lockSummary(doorData)}`)
     lines.push('')
   }
 

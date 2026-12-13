@@ -81,13 +81,42 @@ export function table(headers: string[], rows: unknown[][], colWidths: number[])
 
 type Corner = 'fl' | 'fr' | 'rl' | 'rr'
 
-export function vehicleDiagram(
-  doors: Partial<Record<Corner, { closed?: unknown; locked?: unknown }>>,
-) {
+type DoorStates = Partial<Record<Corner, { closed?: unknown; locked?: unknown }>>
+
+const DOOR_NAMES: Record<Corner, string> = {
+  fl: 'front left',
+  fr: 'front right',
+  rl: 'rear left',
+  rr: 'rear right',
+}
+const CORNERS: Corner[] = ['fl', 'fr', 'rl', 'rr']
+
+const hasValue = (v: unknown) => v !== null && v !== undefined && v !== ''
+
+/** One plain line: all locked, which doors are unlocked, or that the lock state is unknown. */
+export function lockSummary(doors: DoorStates) {
+  const unlocked: string[] = []
+  const unknown: string[] = []
+  for (const corner of CORNERS) {
+    const locked = doors[corner]?.locked
+    if (!hasValue(locked)) unknown.push(DOOR_NAMES[corner])
+    else if (locked !== 'locked') unlocked.push(DOOR_NAMES[corner])
+  }
+  if (!unlocked.length && !unknown.length) return 'Vehicle locked'
+  const parts: string[] = []
+  if (unlocked.length) parts.push(`Vehicle unlocked: ${unlocked.join(', ')}`)
+  if (unknown.length === CORNERS.length) return 'Lock state unknown'
+  if (unknown.length) parts.push(`Lock state unknown: ${unknown.join(', ')}`)
+  return parts.join('. ')
+}
+
+export function vehicleDiagram(doors: DoorStates) {
+  // The glyph carries the state; color only reinforces it
   const dot = (closed: unknown, locked: unknown) => {
-    if (closed === 'closed' && locked === 'locked') return c.green('●')
-    if (closed === 'closed') return c.yellow('●')
     if (closed === 'open') return c.red('○')
+    if (locked === 'locked') return c.green('●')
+    if (hasValue(locked)) return c.yellow('◐')
+    if (closed === 'closed') return c.yellow('?')
     return c.dim('·')
   }
 
@@ -102,7 +131,7 @@ export function vehicleDiagram(
     `        │           │`,
     `     ${rl} ─┤           ├─ ${rr}`,
     `        └───────────┘`,
-    `    ${c.dim(`${c.green('●')} locked  ${c.yellow('●')} closed  ${c.red('○')} open`)}`,
+    `    ${c.dim('● locked  ◐ unlocked  ○ open  ? lock unknown  · no data')}`,
   ].join('\n')
 }
 

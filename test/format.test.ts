@@ -408,3 +408,69 @@ test('formatVehicleState preserves locations on the equator and prime meridian',
     assert.ok(output.includes(`${latitude}, ${longitude}`))
   }
 })
+
+// ── door lock state without color ───────────────────────────────────
+
+const DOORS = ['FrontLeft', 'FrontRight', 'RearLeft', 'RearRight']
+const doorState = (closed: string | null, locked: (string | null)[]) => {
+  const state: Record<string, { timeStamp: string; value: string | null }> = {}
+  DOORS.forEach((pos, i) => {
+    state[`door${pos}Closed`] = { timeStamp: 't', value: closed }
+    state[`door${pos}Locked`] = { timeStamp: 't', value: locked[i] }
+  })
+  return state
+}
+const doorsOut = (state: ReturnType<typeof doorState>) => strip(formatVehicleState(state))
+
+describe('door lock state as text', () => {
+  const locked = Array(4).fill('locked')
+  const unlocked = Array(4).fill('unlocked')
+
+  test('locked and unlocked output differ', () => {
+    assert.notEqual(doorsOut(doorState('closed', locked)), doorsOut(doorState('closed', unlocked)))
+  })
+
+  test('says the vehicle is locked when all four doors are locked', () => {
+    const out = doorsOut(doorState('closed', locked))
+    assert.match(out, /Vehicle locked/)
+    assert.doesNotMatch(out, /unlocked:/)
+  })
+
+  test('lists the unlocked doors', () => {
+    const out = doorsOut(doorState('closed', ['locked', 'unlocked', 'locked', 'unlocked']))
+    assert.match(out, /Vehicle unlocked: front right, rear right/)
+    assert.doesNotMatch(out, /Vehicle locked/)
+  })
+
+  test('reports unknown lock state for missing values', () => {
+    const out = doorsOut(doorState('closed', Array(4).fill(null)))
+    assert.match(out, /Lock state unknown/)
+    assert.doesNotMatch(out, /Vehicle locked|Vehicle unlocked/)
+  })
+
+  test('a closed door with unknown lock does not count as locked', () => {
+    const out = doorsOut(doorState('closed', ['locked', 'locked', 'locked', null]))
+    assert.match(out, /Lock state unknown: rear right/)
+    assert.doesNotMatch(out, /Vehicle locked/)
+  })
+
+  test('uses a known lock value when closed is null', () => {
+    const out = doorsOut(doorState(null, ['unlocked', 'locked', 'locked', 'locked']))
+    assert.match(out, /Vehicle unlocked: front left/)
+    assert.match(doorsOut(doorState(null, locked)), /Vehicle locked/)
+  })
+
+  test('diagram glyphs differ per state and the legend names them', () => {
+    const glyphs = (state: ReturnType<typeof doorState>) =>
+      doorsOut(state)
+        .split('\n')
+        .filter((l) => /─┤/.test(l))
+        .join('\n')
+    const lockedG = glyphs(doorState('closed', locked))
+    const unlockedG = glyphs(doorState('closed', unlocked))
+    const unknownG = glyphs(doorState('closed', Array(4).fill(null)))
+    const openG = glyphs(doorState('open', locked))
+    assert.equal(new Set([lockedG, unlockedG, unknownG, openG]).size, 4)
+    assert.match(doorsOut(doorState('closed', locked)), /locked.*unlocked.*open.*unknown/)
+  })
+})
