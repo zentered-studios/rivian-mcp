@@ -782,6 +782,35 @@ async function knownState(t: Awaited<ReturnType<typeof setup>>, now: number) {
 }
 const at = (now: number) => mock.method(Date, 'now', () => now)
 const MINUTE = 60_000
+const GATEWAY = 'https://rivian.com/api/gql/gateway/graphql'
+
+/** Mocks fetch: the gateway gets `answer`, the websocket upgrade fails. Returns the calls. */
+function rivianAnswers(answer: () => Response) {
+  const calls: string[] = []
+  globalThis.fetch = (async (url: string | URL) => {
+    calls.push(String(url))
+    return String(url) === GATEWAY ? answer() : new Response('no upgrade', { status: 426 })
+  }) as typeof fetch
+  return calls
+}
+const VEHICLES_OK = () =>
+  new Response(
+    JSON.stringify({
+      data: {
+        currentUser: {
+          vehicles: [{ id: 'v', name: null, vehicle: { model: 'R1S', modelYear: 2025 } }],
+        },
+      },
+    }),
+  )
+const UNAUTHENTICATED = () =>
+  new Response(
+    JSON.stringify({
+      errors: [{ message: 'Unauthenticated', extensions: { code: 'UNAUTHENTICATED' } }],
+    }),
+  )
+const token = async (t: Awaited<ReturnType<typeof setup>>) =>
+  ((await t.storage.get('session')) as Session).userSessionToken
 
 test('a lock fallback writes an unknown lock marker and the next value lands after it', async () => {
   const t = await setup()
@@ -808,6 +837,7 @@ test('a lock fallback writes an unknown lock marker and the next value lands aft
 test('clearing the session writes unknown markers at the last message time', async () => {
   const t = await setup()
   await knownState(t, 10_000)
+  rivianAnswers(() => new Response('', { status: 401 }))
   at(50_000)
   await t.internals.onClose(t.internals.ws, 4401, 'Expired')
   assert.deepEqual(t.events(), [
@@ -875,4 +905,136 @@ test('after an eviction the persisted message time finds the gap', async () => {
     ['power', 1_000, 'sleep'],
     ['power', 10_000, 'unknown'],
   ])
+})
+
+test('an auth close keeps a session that still works over HTTP and backs off', async () => {
+  const t = await setup()
+  await knownState(t, 10_000)
+  const calls = rivianAnswers(VEHICLES_OK)
+  await t.internals.onClose(t.internals.ws, 4403, 'Forbidden')
+  assert.deepEqual(calls, [GATEWAY])
+  assert.equal(await token(t), 'token')
+  const status = await t.recorder.status()
+  assert.match(status.lastError ?? '', /4403 Forbidden.*still works over HTTP/)
+  assert.ok(((await t.storage.getAlarm()) ?? 0) > Date.now(), 'a backoff is scheduled')
+})
+
+test('an Unauthenticated close reason checks the session like 4401', async () => {
+  const t = await setup()
+  await knownState(t, 10_000)
+  rivianAnswers(UNAUTHENTICATED)
+  await t.internals.onClose(t.internals.ws, 4500, 'Unauthenticated')
+  assert.equal(await token(t), '')
+  assert.match((await t.recorder.status()).lastError ?? '', /Reconnect the Rivian connector/)
+})
+
+test('an UNAUTHENTICATED subscription update ends the session, not the lock fields', async () => {
+  const t = await setup()
+  await knownState(t, 10_000)
+  rivianAnswers(UNAUTHENTICATED)
+  at(20_000)
+  await t.send({
+    id: 'state:v',
+    type: 'next',
+    payload: {
+      data: null,
+      errors: [{ message: 'Unauthenticated', extensions: { code: 'UNAUTHENTICATED' } }],
+    },
+  })
+  assert.equal(t.internals.ws, null)
+  assert.equal(await token(t), '')
+  const status = await t.recorder.status()
+  assert.match(
+    status.lastError ?? '',
+    /^Rivian rejected the session \(subscription state:v: UNAUTHENTICATED\)/,
+  )
+  assert.equal(status.lockRecording.state, 'on', 'the lock fields are not blamed')
+})
+
+test('an update with errors and no data does not count as a message', async () => {
+  const t = await setup()
+  await knownState(t, 10_000)
+  at(20_000)
+  await t.send({
+    id: 'state:v',
+    type: 'next',
+    payload: { data: { vehicleState: null }, errors: [{ message: 'Internal error' }] },
+  })
+  assert.equal((await t.recorder.status()).lastMessageAt, 10_000)
+})
+
+test('a silent feed is stale, writes markers, checks the session once and reconnects', async () => {
+  const t = await setup()
+  await knownState(t, 10_000)
+  const calls = rivianAnswers(VEHICLES_OK)
+  at(10_000 + 11 * MINUTE)
+  assert.equal((await t.recorder.status()).stale, true)
+  await t.internals.alarm()
+  assert.equal(calls.filter((c) => c === GATEWAY).length, 1, 'one session check')
+  assert.equal(calls.length, 2, 'then a fresh socket')
+  assert.equal(await token(t), 'token')
+  assert.deepEqual(t.events(), [
+    ['lock', 1_000, 'locked'],
+    ['lock', 10_000, 'unknown'],
+    ['power', 1_000, 'sleep'],
+    ['power', 10_000, 'unknown'],
+  ])
+  mock.restoreAll()
+  at(10_000 + 12 * MINUTE)
+  t.internals.ws = null
+  await t.internals.alarm()
+  assert.equal(calls.filter((c) => c === GATEWAY).length, 1, 'no second check within 15 min')
+})
+
+test('a silent feed with a rejected session clears it', async () => {
+  const t = await setup()
+  await knownState(t, 10_000)
+  rivianAnswers(UNAUTHENTICATED)
+  at(10_000 + 11 * MINUTE)
+  await t.internals.alarm()
+  assert.equal(await token(t), '')
+  const status = await t.recorder.status()
+  assert.equal(status.loggedIn, false)
+  assert.equal(status.stale, false, 'signed out is reported as signed out, not stale')
+  assert.match(
+    status.lastError ?? '',
+    /^No data from Rivian for 11 min: Rivian rejected the session/,
+  )
+})
+
+test('a silent feed answered by an HTML page keeps the session and says to reconnect', async () => {
+  const t = await setup()
+  await knownState(t, 10_000)
+  rivianAnswers(() => new Response('<html>Not found</html>', { status: 404 }))
+  at(10_000 + 11 * MINUTE)
+  await t.internals.alarm()
+  assert.equal(await token(t), 'token')
+  const status = await t.recorder.status()
+  assert.equal(status.stale, true)
+  assert.equal(
+    status.lastError,
+    'No data from Rivian for 11 min. Rivian sent an unexpected response (HTTP 404), which usually means the session expired. Reconnect the Rivian connector to sign in again.',
+  )
+  assert.equal(status.lastErrorAt, 10_000 + 11 * MINUTE)
+})
+
+test('the last error survives an eviction', async () => {
+  const t = await setup()
+  await knownState(t, 10_000)
+  rivianAnswers(UNAUTHENTICATED)
+  at(10_000 + 11 * MINUTE)
+  await t.internals.alarm()
+  const restarted = new Recorder(t.ctx as never, t.env as never)
+  const status = await restarted.status()
+  assert.match(status.lastError ?? '', /Rivian rejected the session/)
+  assert.equal(status.lastErrorAt, 10_000 + 11 * MINUTE)
+  assert.equal(status.lastMessageAt, 10_000)
+})
+
+test('a sign-in stores when the session was accepted', async () => {
+  const t = await setup()
+  rivianAnswers(VEHICLES_OK)
+  at(5_000)
+  await t.internals.activate({ ...emptySession(), userSessionToken: 'fresh' }, 'owner@example.com')
+  assert.equal((await t.recorder.status()).sessionAt, 5_000)
 })

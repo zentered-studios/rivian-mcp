@@ -19,7 +19,7 @@ The screenshots come from a test account where the Worker is named `rivian-cloud
 
 ## Cost
 
-Start with the free Cloudflare plan. Its limits for the recorder (a Durable Object) are 100,000 requests and 13,000 GB-seconds per day ([Cloudflare pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/)). I have not measured how much of that this uses. If recording stops, inspect `recorder_status` and the Worker logs: quota exhaustion, a lost connection or an expired Rivian session can all interrupt recording. Workers Paid starts at $5 per month.
+Start with the free Cloudflare plan. Its limits for the recorder (a Durable Object) are 100,000 requests and 13,000 GB-seconds per day ([Cloudflare pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/)). I have not measured how much of that this uses. If recording stops, inspect `recorder_status` and the Worker logs: quota exhaustion, a lost connection or an expired Rivian session can all interrupt recording. See [When Rivian signs you out](#when-rivian-signs-you-out). Workers Paid starts at $5 per month.
 
 ## Step 1: Deploy
 
@@ -151,7 +151,15 @@ Tested in the Codex desktop app.
 
 ## When Rivian signs you out
 
-Rivian ends sign-ins after a while. When that happens, Claude says "Not signed in to Rivian". Open **Settings**, then **Connectors**, select the Rivian connector, and connect it again. You sign in once more, and recording continues.
+Rivian ends sign-ins after a while. The recorder cannot renew a session on its own: no documented Rivian operation does that. When the session ends, tools answer "Rivian session expired. Reconnect the Rivian connector." or "Not signed in to Rivian". Open **Settings**, then **Connectors**, select the Rivian connector, and connect it again. You sign in once more, and recording continues.
+
+A session can also stop delivering data without an error. Ask "Is the recorder running?" The first line of `recorder_status` reads:
+
+- `Recording: ok`: data arrived in the last 10 minutes.
+- `Recording: STALE`: no data for over 10 minutes, even if it says logged in and connected. The recorder checks the session and reconnects by itself. If it stays stale, reconnect the connector.
+- `Recording: signed out`: reconnect the connector.
+
+Drive lists, stats and charging views add a "Missing data" line for each stretch the recorder missed: an hour or more with no data, or kilometers driven between two recorded drives. An empty period without that line had no drives or charging.
 
 ## Update
 

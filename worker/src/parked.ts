@@ -18,6 +18,7 @@
 // completely; one that spans a drive or a change of lock or charging state is left out.
 
 import { distanceM } from './drive.ts'
+import { missingKm } from './gaps.ts'
 import type { PowerState } from './parallax.ts'
 import { type StateEvent, UNKNOWN } from './state-events.ts'
 import { type BatterySample, MIN_DRIVE_M, round } from './stats.ts'
@@ -38,11 +39,7 @@ export const SOC_STEP_PCT = 0.1
  * misread as jitter and loses at most that 1 kWh.
  */
 export const RESET_DROP_KWH = 1
-/**
- * Whole km. An odometer change of this much between two drives means the car moved without
- * being recorded; 1 km is rounding of the whole-km values.
- */
-export const UNRECORDED_KM = 2
+export { UNRECORDED_KM } from './gaps.ts'
 /** Parked spots closer than this count as one place. */
 export const DEFAULT_RADIUS_M = 150
 /** Places listed besides the chosen one. */
@@ -367,12 +364,6 @@ export function parkedIntervals(
   }
   if (cursor < to) intervals.push({ start: cursor, end: to, place, missingKm: null })
   return intervals
-}
-
-function missingKm(prev: ParkedDrive | null, next: ParkedDrive): number | null {
-  if (prev?.endOdometerKm == null || next.startOdometerKm == null) return null
-  const km = Math.abs(next.startOdometerKm - prev.endOdometerKm)
-  return km >= UNRECORDED_KM ? km : null
 }
 
 /** Runs of breakdown samples with power above 0 and no gap over CHARGE_GAP_MS. */

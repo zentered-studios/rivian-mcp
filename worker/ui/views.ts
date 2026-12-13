@@ -1,6 +1,12 @@
 // The three screens: one drive, period stats, charging sessions.
 
-import type { ChargeSessionView, ChargingView, DriveView, StatsView } from '../src/app-data.ts'
+import type {
+  ChargeSessionView,
+  ChargingView,
+  DriveView,
+  GapView,
+  StatsView,
+} from '../src/app-data.ts'
 import { type Bar, barChart, lineChart } from './chart.ts'
 import { h } from './dom.ts'
 import { dayKey, dayRange, type Formatter, partOfDay } from './format.ts'
@@ -208,6 +214,7 @@ export function statsScreen(view: StatsView, ctx: Ctx): HTMLElement {
         ),
     ),
     section('Drives', driveTable(view, ctx)),
+    ...gapNotes(view.gaps, fmt),
     view.skipped > 0 &&
       h(
         'p',
@@ -251,6 +258,7 @@ export function chargingScreen(
         '',
       ),
     ),
+    ...gapNotes(view.gaps, fmt),
     sessions.length === 0
       ? h('p', { class: 'empty' }, 'No charging sessions in this period.')
       : h(
@@ -478,3 +486,23 @@ const enter = (fn: () => void) => (event: Event) => {
 }
 
 const sum = (values: number[]) => values.reduce((a, b) => a + b, 0)
+
+/** One note per recording gap, so a quiet period is not read as nothing happening. */
+function gapNotes(gaps: GapView[] | undefined, fmt: Formatter): HTMLElement[] {
+  const when = (iso: string) =>
+    fmt.date(Date.parse(iso), {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    })
+  return (gaps ?? []).map((g) =>
+    h(
+      'p',
+      { class: 'note' },
+      g.kind === 'odometer'
+        ? `Missing data: ${fmt.distance((g.km ?? 0) * 1000).join(' ')} driven without recording, ${when(g.from)} – ${g.to ? when(g.to) : 'now'}.`
+        : `Missing data: the recorder received nothing ${when(g.from)} – ${g.to ? when(g.to) : 'now'}${g.ongoing ? ' (ongoing)' : ''}.`,
+    ),
+  )
+}

@@ -197,6 +197,41 @@ export interface RivianError extends Error {
   reason?: string
 }
 
+/**
+ * Rivian rejected the session, or answered in a way that means it probably expired.
+ * `definite` is true for HTTP 401 and the GraphQL code UNAUTHENTICATED, the code
+ * bretterer/rivian-python-client maps to RivianUnauthenticated (src/rivian/rivian.py:118).
+ * It is false for a page that is not GraphQL or an empty answer: an outage can look the same,
+ * so the recorder keeps the session for those. The message never holds the response body.
+ */
+export class SessionExpiredError extends Error {
+  readonly definite: boolean
+
+  constructor(message: string, definite: boolean) {
+    super(message)
+    this.name = 'SessionExpiredError'
+    this.definite = definite
+  }
+
+  static rejected(): SessionExpiredError {
+    return new SessionExpiredError('Rivian session expired.', true)
+  }
+
+  static unexpected(status: number): SessionExpiredError {
+    return new SessionExpiredError(
+      `Rivian sent an unexpected response (HTTP ${status}), which usually means the session expired.`,
+      false,
+    )
+  }
+
+  static empty(what: string): SessionExpiredError {
+    return new SessionExpiredError(
+      `Rivian returned no ${what}, which usually means the session expired.`,
+      false,
+    )
+  }
+}
+
 // ── Session state ───────────────────────────────────────────────────
 
 export const emptySession = (): Session => ({
@@ -380,6 +415,7 @@ export async function getVehicles(session: Session): Promise<Vehicle[]> {
       vehicles: { id: string; name: string | null; vehicle: { model: string; modelYear: number } }[]
     }
   }>(GRAPHQL_GATEWAY, body, authHeaders(session))
+  if (!data.currentUser) throw SessionExpiredError.empty('account data')
   return data.currentUser.vehicles.map((v) => ({
     id: v.id,
     name: v.name,
@@ -749,6 +785,11 @@ function chargingHeaders(session: Session) {
   }
 }
 
+interface GqlResponse<T> {
+  data?: T | null
+  errors?: { message?: string; extensions?: { code?: string; reason?: string } }[]
+}
+
 async function gql<T>(
   url: string,
   body: object,
@@ -770,17 +811,23 @@ async function gql<T>(
     throw new Error(`Network error contacting Rivian API: ${(err as Error).message}`)
   }
 
-  if (!res.ok) {
-    const body = await res.text().catch(() => '')
-    throw new Error(`HTTP ${res.status}${body ? `: ${body.slice(0, 200)}` : ''}`)
+  // Read JSON whatever the status: Apollo sends GraphQL errors with HTTP 400 too.
+  // The body never goes into an error message, so an HTML page cannot reach the user.
+  let json: GqlResponse<T> | null = null
+  try {
+    json = (res.ok ? await res.json() : JSON.parse(await res.text())) as GqlResponse<T>
+  } catch {
+    throw httpFailure(res.status, true)
   }
-
-  const json = (await res.json()) as {
-    data: T
-    errors?: { message?: string; extensions?: { code?: string; reason?: string } }[]
-  }
+  if (!json || typeof json !== 'object') throw httpFailure(res.status, true)
 
   if (json.errors?.length) {
+    // An expired OTP token also says UNAUTHENTICATED; that is a bad code, not a dead session.
+    const auth = json.errors.find(
+      (e) =>
+        e.extensions?.code === 'UNAUTHENTICATED' && e.extensions.reason !== 'OTP_TOKEN_EXPIRED',
+    )
+    if (auth) throw SessionExpiredError.rejected()
     const e = json.errors[0]
     const msg = e.message || e.extensions?.code || 'Unknown GraphQL error'
     const err: RivianError = new Error(msg)
@@ -788,8 +835,23 @@ async function gql<T>(
     err.reason = e.extensions?.reason
     throw err
   }
+  if (!res.ok) throw httpFailure(res.status, false)
+  if (json.data === null || json.data === undefined) throw SessionExpiredError.empty('data')
 
   return json.data
+}
+
+/**
+ * The error for a failed HTTP answer. 401 means the session is gone. 403, 404 and a non-JSON
+ * 200 are what an expired session returned in issue #86 (HTTP 404 with an HTML page), so they
+ * read as a probable expiry. Anything else is an outage.
+ */
+function httpFailure(status: number, page: boolean): Error {
+  if (status === 401) return SessionExpiredError.rejected()
+  if (status === 403 || status === 404 || (page && status >= 200 && status < 300)) {
+    return SessionExpiredError.unexpected(status)
+  }
+  return new Error(`Rivian API unavailable (HTTP ${status}). Try again later.`)
 }
 
 // ── Vehicle state property templates ────────────────────────────────

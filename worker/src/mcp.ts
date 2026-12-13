@@ -16,6 +16,7 @@ import {
   toGeoJsonFeature,
   toGpx,
 } from './export.ts'
+import { describeGaps, gapsView, type RecordingGap, recordingGaps } from './gaps.ts'
 import { geocodeKey, type PlaceInfo, reverseGeocodeMany } from './geocode.ts'
 import { RVM_CHARGE_BREAKDOWN } from './parallax.ts'
 import {
@@ -30,7 +31,7 @@ import {
 } from './parked.ts'
 import { BREAKDOWN_SQL, PARKED_DRIVES_SQL, STATE_EVENTS_SQL } from './queries.ts'
 import type { RecorderStatus } from './recorder.ts'
-import type { StateEvent } from './state-events.ts'
+import { SILENCE_MS, type StateEvent } from './state-events.ts'
 import { MIN_AVG_SPEED_MPS, MIN_DRIVE_M } from './stats.ts'
 import { localIso, timezoneAt, utcIso, zoneAbbreviation } from './timezone.ts'
 
@@ -54,6 +55,9 @@ export const recorder = (env: Env) => env.RECORDER.get(env.RECORDER.idFromName('
 export const km = (m: number) => `${(m / 1000).toFixed(1)} km`
 const kmh = (mps: number) => `${Math.round(mps * 3.6)} km/h`
 export const iso = utcIso
+
+/** What to do after Rivian ends the session. */
+export const RECONNECT = 'Reconnect the Rivian connector.'
 
 /** Shared closing sentence for tools that read only recorded data. */
 export const RECORDED_READ_ONLY =
@@ -115,6 +119,47 @@ export function describeDrive(d: DriveFacts, open: boolean): string {
   ].join('\n')
 }
 
+/**
+ * Recording gaps in [from, to] for every vehicle with recorded data: silences from power
+ * events and odometer jumps between drives. See gaps.ts.
+ */
+export async function loadGaps(
+  db: D1Database,
+  from: number,
+  to: number,
+  now = Date.now(),
+): Promise<RecordingGap[]> {
+  const { results: vehicles } = await db
+    .prepare(
+      'SELECT DISTINCT vehicle_id FROM state_events UNION SELECT DISTINCT vehicle_id FROM drives',
+    )
+    .all<{ vehicle_id: string }>()
+  const gaps: RecordingGap[] = []
+  for (const { vehicle_id: vehicleId } of vehicles) {
+    const [drives, events] = await Promise.all([
+      db
+        .prepare(PARKED_DRIVES_SQL)
+        .bind(vehicleId, from, to, MIN_DRIVE_M)
+        .all<DriveRow>()
+        .then(({ results }) => results.map(parkedDrive)),
+      db
+        .prepare(STATE_EVENTS_SQL)
+        .bind(vehicleId, from, to)
+        .all<StateEvent & { kind: string }>()
+        .then(({ results }) => results),
+    ])
+    const power = events.filter((e) => e.kind === 'power')
+    gaps.push(...recordingGaps({ drives, power, from, to, now }))
+  }
+  return gaps.sort((a, b) => a.from - b.from)
+}
+
+/** Tool text with the gap lines after it, and the gaps for structured output. */
+export function withGaps(body: string, gaps: readonly RecordingGap[], now = Date.now()) {
+  const note = describeGaps(gaps, now)
+  return { text: note ? `${body}\n\n${note}` : body, gaps: gapsView(gaps, now) }
+}
+
 const driveById = (db: D1Database, id: string) =>
   db.prepare('SELECT * FROM drives WHERE id = ?').bind(id).first<DriveRow>()
 
@@ -132,40 +177,26 @@ export function registerTools(server: McpServer, env: Env): void {
       if (!vehicle) throw new Error('No vehicles found on your Rivian account.')
       return vehicle.id
     },
+    signIn: RECONNECT,
   })
 
   server.registerTool(
     'recorder_status',
     {
       description: [
-        'Show whether the recorder holds a signed-in Rivian session and is connected to the live feed,',
-        'the vehicles it knows, the time of the last message, any drive still open with its distance so',
-        'far, the live lock and power state, whether lock changes are recorded, and the last error.',
-        'Use it first when drives, charging or lock data look missing or stale. For',
-        'recorded drives use list_drives; for live vehicle readings use rivian_get_vehicle_state.',
+        'Show whether recording works: a first line that reads ok, STALE (no data from Rivian for over',
+        `${SILENCE_MS / 60_000} minutes, even when signed in and connected) or signed out, then whether the recorder holds a`,
+        'signed-in Rivian session and since when, whether it is connected to the live feed, the vehicles',
+        'it knows, the time and age of the last message with data, any drive still open with its',
+        'distance so far, the live lock and power state, whether lock changes are recorded, and the',
+        'last error with its time. Use it first when drives, charging or lock data look missing or',
+        'stale. For recorded drives use list_drives; for live vehicle readings use rivian_get_vehicle_state.',
         'Takes no arguments and returns readable text. Read-only: it reads recorder state, calls no',
         'Rivian API and sends no command to the vehicle.',
       ].join(' '),
       annotations: { readOnlyHint: true },
     },
-    async () => {
-      const s = await recorder(env).status()
-      const lines = [
-        `Logged in: ${s.loggedIn ? 'yes' : 'no, reconnect the Rivian connector'}`,
-        `Connected: ${s.connected ? 'yes' : 'no'}`,
-        `Vehicles: ${s.vehicles.map((v) => v.name ?? v.model).join(', ') || 'none'}`,
-        `Last message: ${s.lastMessageAt ? iso(s.lastMessageAt) : 'none since restart'}`,
-        ...s.openDrives.map((d) => `Open drive: since ${iso(d.startedAt)}, ${km(d.distanceM)}`),
-        ...s.vehicleStates.map((v) => {
-          const vehicle = s.vehicles.find((x) => x.id === v.vehicleId)
-          const name = vehicle?.name ?? vehicle?.model ?? v.vehicleId
-          return `${name}: lock ${v.lock ?? 'unknown since restart'}, power ${v.power ?? 'unknown since restart'}`
-        }),
-        `Lock recording: ${lockRecordingText(s.lockRecording)}`,
-      ]
-      if (s.lastError) lines.push(`Last error: ${s.lastError}`)
-      return text(lines.join('\n'))
-    },
+    async () => text(describeRecorder(await recorder(env).status(), Date.now())),
   )
 
   server.registerTool(
@@ -178,7 +209,9 @@ export function registerTools(server: McpServer, env: Env): void {
         `coarse routes). Drives under ${DEFAULT_MIN_DISTANCE_KM} km are hidden unless min_distance_km is`,
         'lower. Use it to find a drive id. For one route with its track use get_drive; to export for',
         'Roadbook use export_drive; for a visual card use show_drive. Returns text plus structured',
-        'data, and "No drives recorded" when nothing matches.',
+        'data, and "No drives recorded" when nothing matches. Recording gaps in the period (the',
+        'recorder silent for an hour or more, or the odometer moving between drives) are listed as',
+        '"Missing data" lines and in `gaps`, so an empty list is not read as no driving.',
         RECORDED_READ_ONLY,
       ].join(' '),
       inputSchema: z.object({
@@ -212,14 +245,26 @@ export function registerTools(server: McpServer, env: Env): void {
           limit,
         )
         .all<DriveRow>()
-      if (results.length === 0) return text('No drives recorded for that range.')
+      // The period the list covers: since, or the oldest drive listed, or 30 days.
+      const now = Date.now()
+      const to = until ? Math.min(dayEnd(until), now) : now
+      const from = since
+        ? dayStart(since)
+        : (results.at(-1)?.started_at ?? to - DEFAULT_PARKED_DAYS * DAY_MS)
+      const gaps = await loadGaps(env.DB, from, to, now)
+      if (results.length === 0) {
+        const empty = withGaps('No drives recorded for that range.', gaps, now)
+        return { ...text(empty.text), structuredContent: { drives: [], gaps: empty.gaps } }
+      }
       const drives = await enrichDrives(env.DB, results)
       const total = drives.reduce((sum, d) => sum + d.distanceM, 0)
       const openIds = new Set(results.filter((r) => r.ended_at === null).map((r) => r.id))
       const body = drives.map((d) => describeDrive(d, openIds.has(d.id))).join('\n\n')
+      const out = withGaps(`${drives.length} drives, ${km(total)}\n\n${body}`, gaps, now)
       return {
-        ...text(`${drives.length} drives, ${km(total)}\n\n${body}`),
+        ...text(out.text),
         structuredContent: {
+          gaps: out.gaps,
           drives: drives.map((d) => ({
             id: d.id,
             started_at: utcIso(d.startedAt),
@@ -549,4 +594,44 @@ export function lockRecordingText(r: RecorderStatus['lockRecording']): string {
   if (r.state === 'waiting')
     return `waiting for the first lock value${r.detail ? `; ${r.detail}` : ''}`
   return `off, GPS only until the recorder restarts${r.detail ? `. ${r.detail}` : ''}`
+}
+
+/** A duration for status text: minutes under 90 min, hours under 48 h, then days. */
+export function age(ms: number): string {
+  const minutes = Math.max(0, Math.round(ms / 60_000))
+  if (minutes < 1) return 'under a minute'
+  if (minutes < 90) return `${minutes} min`
+  if (minutes < 48 * 60) return `${(minutes / 60).toFixed(1)} h`
+  return `${(minutes / 1440).toFixed(1)} days`
+}
+
+/**
+ * The recorder_status text. The first line is the verdict: "Logged in" and "Connected" stayed
+ * "yes" for 8 days while no data arrived (issue #86), so the age of the last data decides.
+ */
+export function describeRecorder(s: RecorderStatus, now: number): string {
+  const silent = s.lastMessageAt === null ? null : age(now - s.lastMessageAt)
+  const verdict = !s.loggedIn
+    ? `Recording: signed out. ${RECONNECT}`
+    : s.stale
+      ? `Recording: STALE, no data from Rivian for ${silent ?? `over ${age(s.staleAfterMs)}`} (threshold ${age(s.staleAfterMs)}). Logged in and connected do not mean data arrives. If this lasts, ${RECONNECT.charAt(0).toLowerCase()}${RECONNECT.slice(1)}`
+      : 'Recording: ok'
+  const lines = [
+    verdict,
+    `Logged in: ${s.loggedIn ? 'yes' : 'no, reconnect the Rivian connector'}${s.loggedIn && s.sessionAt ? ` (signed in ${iso(s.sessionAt)}, ${age(now - s.sessionAt)} ago)` : ''}`,
+    `Connected: ${s.connected ? 'yes' : 'no'}`,
+    `Vehicles: ${s.vehicles.map((v) => v.name ?? v.model).join(', ') || 'none'}`,
+    `Last message: ${s.lastMessageAt ? `${iso(s.lastMessageAt)} (${silent} ago)` : 'none recorded'}`,
+    ...s.openDrives.map((d) => `Open drive: since ${iso(d.startedAt)}, ${km(d.distanceM)}`),
+    ...s.vehicleStates.map((v) => {
+      const vehicle = s.vehicles.find((x) => x.id === v.vehicleId)
+      const name = vehicle?.name ?? vehicle?.model ?? v.vehicleId
+      return `${name}: lock ${v.lock ?? 'unknown since restart'}, power ${v.power ?? 'unknown since restart'}`
+    }),
+    `Lock recording: ${lockRecordingText(s.lockRecording)}`,
+  ]
+  if (s.lastError) {
+    lines.push(`Last error: ${s.lastError}${s.lastErrorAt ? ` (${iso(s.lastErrorAt)})` : ''}`)
+  }
+  return lines.join('\n')
 }

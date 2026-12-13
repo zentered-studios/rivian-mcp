@@ -9,7 +9,7 @@ import {
 import type { McpServer } from '@modelcontextprotocol/server'
 import { z } from 'zod'
 import * as rivian from '../../src/rivian-api.ts'
-import { errorText, READ_ONLY, text } from '../../src/tools.ts'
+import { errorText, failureText, READ_ONLY, text } from '../../src/tools.ts'
 import html from '../dist/app.html'
 import type {
   ChargeSessionView,
@@ -23,7 +23,16 @@ import type {
 } from './app-data.ts'
 import { batterySamples, DAY_MS, driveWindowSamples } from './battery.ts'
 import { geocodeKey, reverseGeocodeMany } from './geocode.ts'
-import { type DriveRow, iso, km, RECORDED_READ_ONLY, recorder } from './mcp.ts'
+import {
+  type DriveRow,
+  iso,
+  km,
+  loadGaps,
+  RECONNECT,
+  RECORDED_READ_ONLY,
+  recorder,
+  withGaps,
+} from './mcp.ts'
 import { RVM_BATTERY, RVM_CHARGE_BREAKDOWN } from './parallax.ts'
 import { DAILY_CAPACITY_SQL, STATS_POINTS_SQL } from './queries.ts'
 import {
@@ -108,7 +117,7 @@ export function registerApps(server: McpServer, env: Env): void {
         const view = await statusView(env)
         return { ...text(describeStatus(view)), structuredContent: view }
       } catch (err) {
-        return errorText((err as Error).message)
+        return errorText(failureText(err, RECONNECT))
       }
     },
   )
@@ -158,7 +167,9 @@ export function registerApps(server: McpServer, env: Env): void {
       description: [
         'Show driving stats for a period as an interactive dashboard in the host: totals, distance per',
         'day, efficiency, every route on one map, the drive list and battery capacity over time.',
-        'Drives flagged as GPS noise are left out and counted in the text summary. Use it for an',
+        'Drives flagged as GPS noise are left out and counted in the text summary. Recording gaps',
+        '(the recorder silent for an hour or more, or the odometer moving between drives) are listed',
+        'as "Missing data" lines and in `gaps`. Use it for an',
         'overview of many drives; for one drive use show_drive, for a list as text use list_drives.',
         'Also returns a text summary and structured data.',
         RECORDED_READ_ONLY,
@@ -168,7 +179,9 @@ export function registerApps(server: McpServer, env: Env): void {
       _meta: ui,
     },
     async ({ days }) => {
-      const view = await statsView(env.DB, days)
+      const now = Date.now()
+      const gaps = await loadGaps(env.DB, now - days * DAY_MS, now, now)
+      const view = await statsView(env.DB, days, now)
       const distance = view.drives.reduce((sum, d) => sum + d.distanceM, 0)
       const energy = view.drives.reduce((sum, d) => sum + (d.energyKwh ?? 0), 0)
       const summaryText = [
@@ -179,7 +192,8 @@ export function registerApps(server: McpServer, env: Env): void {
       ]
         .filter(Boolean)
         .join('\n')
-      return { ...text(summaryText), structuredContent: view }
+      const out = withGaps(summaryText, gaps, now)
+      return { ...text(out.text), structuredContent: { ...view, gaps: out.gaps } }
     },
   )
 
@@ -191,7 +205,8 @@ export function registerApps(server: McpServer, env: Env): void {
         'Show recorded charging sessions for a period as an interactive view in the host: energy',
         'added, average and peak power, and SoC and power curves. Sessions are detected from rising',
         'state of charge in the recorded battery samples, so a charge the recorder missed does not',
-        'appear. Use it for charging trends; for a charge in progress use',
+        'appear: recording gaps in the period are listed as "Missing data" lines and in `gaps`, so',
+        'no sessions is not read as no charging. Use it for charging trends; for a charge in progress use',
         'rivian_get_charging_session, and for the Rivian account history use',
         'rivian_get_charging_history. Also returns a text summary and structured data.',
         RECORDED_READ_ONLY,
@@ -201,14 +216,16 @@ export function registerApps(server: McpServer, env: Env): void {
       _meta: ui,
     },
     async ({ days }) => {
-      const view = await chargingView(env.DB, days)
+      const now = Date.now()
+      const gaps = await loadGaps(env.DB, now - days * DAY_MS, now, now)
+      const view = await chargingView(env.DB, days, now)
       const energy = view.sessions.reduce((sum, s) => sum + s.energyKwh, 0)
-      return {
-        ...text(
-          `Last ${days} days: ${view.sessions.length} charging sessions, ${energy.toFixed(1)} kWh added.`,
-        ),
-        structuredContent: view,
-      }
+      const out = withGaps(
+        `Last ${days} days: ${view.sessions.length} charging sessions, ${energy.toFixed(1)} kWh added.`,
+        gaps,
+        now,
+      )
+      return { ...text(out.text), structuredContent: { ...view, gaps: out.gaps } }
     },
   )
 }
@@ -303,8 +320,7 @@ async function driveView(db: D1Database, id: string | undefined): Promise<DriveV
   }
 }
 
-async function statsView(db: D1Database, days: number): Promise<StatsView> {
-  const to = Date.now()
+async function statsView(db: D1Database, days: number, to: number): Promise<StatsView> {
   const from = to - days * DAY_MS
   const { results: rows } = await db
     .prepare('SELECT * FROM drives WHERE started_at >= ? ORDER BY started_at DESC')
@@ -326,6 +342,7 @@ async function statsView(db: D1Database, days: number): Promise<StatsView> {
     kind: 'stats',
     from,
     to,
+    gaps: [],
     minDriveM: MIN_DRIVE_M,
     minAvgSpeedMps: MIN_AVG_SPEED_MPS,
     skipped: rows.length - drives.length,
@@ -342,8 +359,7 @@ async function statsView(db: D1Database, days: number): Promise<StatsView> {
   }
 }
 
-async function chargingView(db: D1Database, days: number): Promise<ChargingView> {
-  const to = Date.now()
+async function chargingView(db: D1Database, days: number, to: number): Promise<ChargingView> {
   const from = to - days * DAY_MS
   const { results: vehicles } = await db
     .prepare('SELECT DISTINCT vehicle_id FROM charge_samples WHERE ts >= ? AND rvm = ?')
@@ -382,7 +398,7 @@ async function chargingView(db: D1Database, days: number): Promise<ChargingView>
     }
   }
   sessions.sort((a, b) => b.startedAt - a.startedAt)
-  return { kind: 'charging', from, to, sessions }
+  return { kind: 'charging', from, to, gaps: [], sessions }
 }
 
 /** The last pack capacity reading of each UTC day, separately for each vehicle. */

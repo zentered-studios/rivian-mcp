@@ -9,6 +9,8 @@ import * as rivian from './rivian-api.ts'
 export interface QueryContext {
   session(): Promise<rivian.Session>
   vehicleId(session: rivian.Session): Promise<string>
+  /** What to do after Rivian ends the session, for example "Reconnect the Rivian connector." */
+  signIn: string
 }
 
 export const READ_ONLY = { readOnlyHint: true, openWorldHint: true }
@@ -38,13 +40,25 @@ export function errorText(str: string) {
   return { ...text(str), isError: true }
 }
 
+/** The text for a failed call. An expired session also says how to sign in again. */
+export function failureText(err: unknown, signIn: string): string {
+  if (err instanceof rivian.SessionExpiredError) return `${err.message} ${signIn}`
+  return err instanceof Error ? err.message : String(err)
+}
+
+/** A formatter input that must be present. A null answer means the session probably expired. */
+function required<T>(value: T | null | undefined, what: string): T {
+  if (value === null || value === undefined) throw rivian.SessionExpiredError.empty(what)
+  return value
+}
+
 export function registerQueryTools(server: McpServer, ctx: QueryContext): void {
-  // Return query failures as MCP tool errors.
+  // Return query failures as MCP tool errors, never as a raw response body.
   const query = async (run: (session: rivian.Session) => Promise<string>) => {
     try {
       return text(await run(await ctx.session()))
     } catch (err) {
-      return errorText((err as Error).message)
+      return errorText(failureText(err, ctx.signIn))
     }
   }
 
@@ -62,7 +76,10 @@ export function registerQueryTools(server: McpServer, ctx: QueryContext): void {
       ].join(' '),
       annotations: READ_ONLY,
     },
-    () => query(async (s) => format.formatUserInfo(await rivian.getUserInfo(s))),
+    () =>
+      query(async (s) =>
+        format.formatUserInfo(required(await rivian.getUserInfo(s), 'account data')),
+      ),
   )
 
   server.registerTool(
@@ -97,12 +114,13 @@ export function registerQueryTools(server: McpServer, ctx: QueryContext): void {
         const props = properties?.length ? new Set(properties) : undefined
         const vehicleId = await ctx.vehicleId(s)
         const needsUnits = !props || UNIT_FIELDS.some((f) => props.has(f))
-        // Units are optional detail: a failed settings query leaves them unlabeled
+        // Units are optional detail: a failed settings query leaves them unlabeled. An expired
+        // session still fails the state query, which reports it.
         const [state, settings] = await Promise.all([
           rivian.getVehicleState(s, vehicleId, props),
           needsUnits ? rivian.getUserSettings(s).catch(() => null) : null,
         ])
-        return format.formatVehicleState(state, settings)
+        return format.formatVehicleState(required(state, 'vehicle state'), settings)
       }),
   )
 
@@ -123,7 +141,9 @@ export function registerQueryTools(server: McpServer, ctx: QueryContext): void {
     },
     () =>
       query(async (s) =>
-        format.formatOTAStatus(await rivian.getOTAUpdateDetails(s, await ctx.vehicleId(s))),
+        format.formatOTAStatus(
+          required(await rivian.getOTAUpdateDetails(s, await ctx.vehicleId(s)), 'update data'),
+        ),
       ),
   )
 
@@ -179,8 +199,8 @@ export function registerQueryTools(server: McpServer, ctx: QueryContext): void {
     },
     ({ limit }) =>
       query(async (s) => {
-        const history = await rivian.getAllChargingHistory(s)
-        return format.formatChargingHistory(history?.sessions, limit ?? 25, history?.failed)
+        const history = required(await rivian.getAllChargingHistory(s), 'charging history')
+        return format.formatChargingHistory(history.sessions, limit ?? 25, history.failed)
       }),
   )
 
@@ -219,7 +239,9 @@ export function registerQueryTools(server: McpServer, ctx: QueryContext): void {
     },
     () =>
       query(async (s) =>
-        format.formatDriversAndKeys(await rivian.getDriversAndKeys(s, await ctx.vehicleId(s))),
+        format.formatDriversAndKeys(
+          required(await rivian.getDriversAndKeys(s, await ctx.vehicleId(s)), 'drivers and keys'),
+        ),
       ),
   )
 }

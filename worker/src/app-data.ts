@@ -36,10 +36,24 @@ export interface DriveView {
   track: TrackPoint[]
 }
 
+/** Time in the period the recorder may have missed; see worker/src/gaps.ts. */
+export interface GapView {
+  kind: 'silence' | 'odometer'
+  /** UTC ISO times. `to` is null while a silence lasts. */
+  from: string
+  to: string | null
+  ongoing: boolean
+  hours: number
+  /** Km driven without recording, for odometer gaps. */
+  km: number | null
+}
+
 export interface StatsView {
   kind: 'stats'
   from: number
   to: number
+  /** Recording gaps in the period; empty when the data is complete as far as known. */
+  gaps: GapView[]
   /** Drives shorter than minDriveM or slower than minAvgSpeedMps were left out as GPS noise. */
   minDriveM: number
   minAvgSpeedMps: number
@@ -67,6 +81,8 @@ export interface ChargingView {
   kind: 'charging'
   from: number
   to: number
+  /** Recording gaps in the period, so no sessions is not read as no charging. */
+  gaps: GapView[]
   sessions: ChargeSessionView[]
 }
 

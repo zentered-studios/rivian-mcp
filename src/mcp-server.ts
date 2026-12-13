@@ -23,6 +23,7 @@ let cachedVehicleId: string | null = null
 async function resolveVehicleId() {
   if (cachedVehicleId) return cachedVehicleId
   const user = await rivian.getUserInfo(session)
+  if (!user) throw rivian.SessionExpiredError.empty('account data')
   if (!user.vehicles?.length) {
     throw new Error('No vehicles found on your Rivian account.')
   }
@@ -130,6 +131,7 @@ function createServer() {
       return session
     },
     vehicleId: resolveVehicleId,
+    signIn: 'Sign in again with rivian_login.',
   })
 
   return server

@@ -11,6 +11,7 @@ import {
   getVehicles,
   login,
   type Session,
+  SessionExpiredError,
   type Vehicle,
   validateOtp,
 } from '../../src/rivian-api.ts'
@@ -55,6 +56,7 @@ import {
   hasDoorValue,
   type LockState,
   mergeDoorLocks,
+  SILENCE_MS,
   type StateEvent,
   type StateKind,
   UNKNOWN,
@@ -82,12 +84,9 @@ const BACKOFF_MAX_MS = 15 * 60_000
  * it restarts. A received lock value resets the count.
  */
 const MAX_LOCK_FAILURES = 3
-/**
- * Silence longer than this before a connection comes back marks lock and power unknown from
- * the last message. Rivian closes every ~3 minutes and replays current values on each
- * subscribe, so a connected recorder hears something at least every few minutes.
- */
-const SILENCE_MS = 10 * 60_000
+/** While the feed stays silent, the session is checked over HTTP at most this often. */
+const STALE_CHECK_MS = 15 * 60_000
+const RECONNECT_TEXT = 'Reconnect the Rivian connector to sign in again.'
 /** Flush buffered points to D1 after this many (one minute at the 5 s interval). */
 const FLUSH_POINTS = 12
 
@@ -118,8 +117,15 @@ export interface RecorderStatus {
   connected: boolean
   vehicles: Vehicle[]
   openDrives: { vehicleId: string; startedAt: number; distanceM: number }[]
+  /** Receive time of the last message that carried data; persisted, so it survives evictions. */
   lastMessageAt: number | null
+  /** True when signed in and no data arrived for `staleAfterMs`. */
+  stale: boolean
+  staleAfterMs: number
   lastError: string | null
+  lastErrorAt: number | null
+  /** When the current Rivian session was accepted; null for sessions from before this was kept. */
+  sessionAt: number | null
   /**
    * `waiting` until the first lock value since the object started, then `on`. `off` once lock
    * fields are dropped for the life of the object; `detail` says why, or names a retry.
@@ -141,7 +147,23 @@ export class Recorder extends DurableObject<Env> {
   private lastMessageAt: number | null = null
   /** `lastMessageAt` as last written to storage by the watchdog, to skip repeat writes. */
   private storedMessageAt: number | null = null
-  private lastError: string | null = null
+  /** Start of this object, the silence baseline before any message arrives. */
+  private readonly bootAt = Date.now()
+  /** Last stale check, so a silent feed costs one HTTP query per STALE_CHECK_MS. */
+  private staleCheckedAt: number | null = null
+  /** In memory, copied to storage by the watchdog so `recorder_status` keeps it after evictions. */
+  private failure: { message: string; at: number } | null = null
+  private failureLoaded = false
+  private storedFailure: { message: string; at: number } | null = null
+
+  private get lastError(): string | null {
+    return this.failure?.message ?? null
+  }
+
+  private set lastError(message: string | null) {
+    this.failureLoaded = true
+    this.failure = message === null ? null : { message, at: Date.now() }
+  }
   /** Set when the server rejects the lock fields. In memory: a restart tries them again. */
   private lockFieldsRejected = false
   /** Why the lock fields were dropped, for `recorder_status`. */
@@ -239,6 +261,7 @@ export class Recorder extends DurableObject<Env> {
     previous?.close(1000, 'Re-login')
     await this.ctx.storage.put('owner', email.trim().toLowerCase())
     await this.ctx.storage.put('session', session)
+    await this.ctx.storage.put('sessionAt', Date.now())
     try {
       await this.afterLogin(session)
     } catch (error) {
@@ -258,16 +281,23 @@ export class Recorder extends DurableObject<Env> {
   async status(): Promise<RecorderStatus> {
     const session = await this.session()
     await this.loadStates()
+    await this.loadFailure()
     const vehicles = await this.vehicles()
+    const loggedIn = Boolean(session.userSessionToken)
+    const lastSeen = await this.lastSeen()
     return {
-      loggedIn: Boolean(session.userSessionToken),
+      loggedIn,
       connected: this.ws?.readyState === WebSocket.OPEN,
       vehicles,
       openDrives: [...this.states.entries()].flatMap(([vehicleId, s]) =>
         s.drive ? [{ vehicleId, startedAt: s.drive.startedAt, distanceM: s.drive.distanceM }] : [],
       ),
-      lastMessageAt: this.lastMessageAt,
-      lastError: this.lastError,
+      lastMessageAt: lastSeen,
+      stale: loggedIn && this.silentFor(lastSeen) > SILENCE_MS,
+      staleAfterMs: SILENCE_MS,
+      lastError: this.failure?.message ?? null,
+      lastErrorAt: this.failure?.at ?? null,
+      sessionAt: (await this.ctx.storage.get<number>('sessionAt')) ?? null,
       lockRecording: this.lockFieldsRejected
         ? { state: 'off', detail: this.lockOffReason }
         : {
@@ -295,11 +325,17 @@ export class Recorder extends DurableObject<Env> {
 
   private async watchdog(): Promise<void> {
     await this.loadStates()
+    await this.loadFailure()
     const now = Date.now()
     // At most once a minute, so a gap is still found after an eviction or crash.
     if (this.lastMessageAt !== null && this.lastMessageAt !== this.storedMessageAt) {
       await this.ctx.storage.put('lastMessageAt', this.lastMessageAt)
       this.storedMessageAt = this.lastMessageAt
+    }
+    await this.checkStale(now)
+    if (this.failure !== this.storedFailure) {
+      await this.ctx.storage.put('lastError', this.failure)
+      this.storedFailure = this.failure
     }
     try {
       for (const [vehicleId, state] of this.states) {
@@ -315,6 +351,94 @@ export class Recorder extends DurableObject<Env> {
     // During a backoff only the flush above runs.
     if (Date.now() >= this.retryAt) await this.reconnect()
     await this.scheduleAlarm()
+  }
+
+  /** Receive time of the last data message, from memory or, after an eviction, from storage. */
+  private async lastSeen(): Promise<number | null> {
+    return this.lastMessageAt ?? (await this.ctx.storage.get<number>('lastMessageAt')) ?? null
+  }
+
+  private silentFor(lastSeen: number | null): number {
+    return Date.now() - (lastSeen ?? this.bootAt)
+  }
+
+  private async loadFailure(): Promise<void> {
+    if (this.failureLoaded) return
+    this.failureLoaded = true
+    this.failure =
+      (await this.ctx.storage.get<{ message: string; at: number }>('lastError')) ?? null
+    this.storedFailure = this.failure
+  }
+
+  /**
+   * A signed-in recorder with no data for SILENCE_MS. Marks lock and power unknown from the last
+   * message, so the gap is in D1 while it lasts, then checks the session with one HTTP query:
+   * a rejected session is cleared, a working one gets a fresh socket. Issue #86: the feed stayed
+   * "connected" for 8 days after the session stopped delivering data.
+   */
+  private async checkStale(now: number): Promise<void> {
+    const session = await this.session()
+    if (!session.userSessionToken) return
+    const lastSeen = await this.lastSeen()
+    const silentMs = this.silentFor(lastSeen)
+    if (silentMs <= SILENCE_MS) return
+    if (this.staleCheckedAt !== null && now - this.staleCheckedAt < STALE_CHECK_MS) return
+    this.staleCheckedAt = now
+    const since = lastSeen ?? this.bootAt
+    const vehicles = await this.vehicles()
+    for (const vehicle of vehicles) await this.markUnknown(vehicle.id, ['lock', 'power'], since)
+    const silence = `No data from Rivian for ${Math.round(silentMs / 60_000)} min`
+    try {
+      await getVehicles(session)
+    } catch (error) {
+      if (error instanceof SessionExpiredError && error.definite) {
+        await this.endSession(`${silence}: Rivian rejected the session. ${RECONNECT_TEXT}`, since)
+      } else if (error instanceof SessionExpiredError) {
+        this.lastError = `${silence}. ${error.message} ${RECONNECT_TEXT}`
+      } else {
+        this.lastError = `${silence}, and the session check failed: ${error instanceof Error ? error.message : String(error)}`
+      }
+      return
+    }
+    this.lastError = `${silence}; the session still works over HTTP, so the feed reconnects.`
+    // A fresh connection_init re-subscribes; the reconnect below opens it.
+    const ws = this.ws
+    this.ws = null
+    ws?.close(1000, 'Stale')
+    this.retryAt = 0
+  }
+
+  /**
+   * Rivian refused the session on the feed. The python client treats a 4403 after the ack as
+   * possibly transient (bretterer/rivian-python-client src/rivian/ws_monitor.py:349), so one
+   * HTTP query checks the session first. Only a working session is kept: it backs off and
+   * reconnects. Any failure clears it. There is no refresh to try first: neither
+   * bretterer/rivian-python-client nor kaedenbrinkman/rivian-api documents one.
+   */
+  private async sessionRejected(detail: string): Promise<void> {
+    const session = await this.session()
+    try {
+      await getVehicles(session)
+    } catch {
+      await this.endSession(
+        `Rivian rejected the session (${detail}). ${RECONNECT_TEXT}`,
+        this.lastMessageAt ?? Date.now(),
+      )
+      return
+    }
+    await this.fail(
+      new Error(`Rivian closed the feed (${detail}), but the session still works over HTTP.`),
+    )
+  }
+
+  /** Clears the recording session and marks lock and power unknown from `since`. */
+  private async endSession(message: string, since: number): Promise<void> {
+    this.lastError = message
+    const session = await this.session()
+    await this.ctx.storage.put('session', { ...session, userSessionToken: '' })
+    for (const vehicle of await this.vehicles()) {
+      await this.markUnknown(vehicle.id, ['lock', 'power'], since)
+    }
   }
 
   private reconnect(): Promise<void> {
@@ -428,6 +552,14 @@ export class Recorder extends DurableObject<Env> {
         errors?: unknown[]
       }
     }
+    // An `error` payload is the error list itself; a `next` carries it in `errors`.
+    const failed = message.type === 'error' ? message.payload : message.payload?.errors
+    if ((message.type === 'next' || message.type === 'error') && isAuthError(failed)) {
+      this.ws = null
+      ws.close(1000, 'Unauthenticated')
+      await this.sessionRejected(`subscription ${message.id}: UNAUTHENTICATED`)
+      return
+    }
     if (message.type === 'ping') {
       ws.send(JSON.stringify({ type: 'pong' }))
     } else if (message.type === 'connection_ack') {
@@ -449,8 +581,7 @@ export class Recorder extends DurableObject<Env> {
         )
         this.subscribeState(ws, vehicle.id, !this.lockFieldsRejected)
       }
-      const lastSeen =
-        this.lastMessageAt ?? (await this.ctx.storage.get<number>('lastMessageAt')) ?? null
+      const lastSeen = await this.lastSeen()
       if (lastSeen !== null && Date.now() - lastSeen > SILENCE_MS) {
         for (const vehicle of vehicles)
           await this.markUnknown(vehicle.id, ['lock', 'power'], lastSeen)
@@ -594,7 +725,8 @@ export class Recorder extends DurableObject<Env> {
     data: VehicleStateData | undefined,
   ): Promise<void> {
     await this.loadStates()
-    this.lastMessageAt = Date.now()
+    // Only data counts: an update with errors and no data is not a working feed.
+    if (data) this.lastMessageAt = Date.now()
     const state = this.state(vehicleId)
     if (hasDoorValue(data)) {
       this.lockValueSeen = true
@@ -694,14 +826,8 @@ export class Recorder extends DurableObject<Env> {
     this.ws = null
     if (code === CLOSE_TTL_EXPIRED) {
       await this.scheduleAlarm(RECONNECT_MS)
-    } else if (CLOSE_AUTH.includes(code)) {
-      this.lastError = `Rivian rejected the session (${code} ${reason}). Reconnect the Rivian connector to sign in again.`
-      const session = await this.session()
-      await this.ctx.storage.put('session', { ...session, userSessionToken: '' })
-      const since = this.lastMessageAt ?? Date.now()
-      for (const vehicle of await this.vehicles()) {
-        await this.markUnknown(vehicle.id, ['lock', 'power'], since)
-      }
+    } else if (CLOSE_AUTH.includes(code) || reason === 'Unauthenticated') {
+      await this.sessionRejected(`${code} ${reason}`)
     } else {
       await this.fail(new Error(`Websocket closed: ${code} ${reason}`))
     }
@@ -818,4 +944,20 @@ ON CONFLICT (id) DO UPDATE SET ended_at = excluded.ended_at, end_lat = excluded.
     this.buffer.set(vehicleId, [])
     await this.ctx.storage.put(`drive:${vehicleId}`, drive)
   }
+}
+
+/**
+ * True when a subscription error says the session is not authenticated: the UNAUTHENTICATED
+ * code, or the "Unauthenticated" text the python client checks on close
+ * (bretterer/rivian-python-client src/rivian/ws_monitor.py:26).
+ */
+export function isAuthError(errors: unknown): boolean {
+  const list = Array.isArray(errors) ? errors : [errors]
+  return list.some((e) => {
+    const error = e as { message?: unknown; extensions?: { code?: unknown } } | null
+    return (
+      error?.extensions?.code === 'UNAUTHENTICATED' ||
+      (typeof error?.message === 'string' && /^unauthenticated$/i.test(error.message.trim()))
+    )
+  })
 }
