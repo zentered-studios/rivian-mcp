@@ -597,6 +597,21 @@ export function formatOTAStatus(ota: OtaStatus | null | undefined) {
   return lines.filter((l) => l !== null).join('\n')
 }
 
+// A symbol such as $ prints as is, USD as $, any other code with a trailing space
+function currencyPrefix(code: string | null | undefined, fallback = '$') {
+  if (!code) return fallback
+  if (code === 'USD') return '$'
+  return /^[A-Za-z]+$/.test(code) ? `${code} ` : code
+}
+
+// Entry with its value rounded to the given decimals, or the entry itself when not numeric
+function rounded(entry: { value: unknown } | null | undefined, digits: number) {
+  const value = entry?.value
+  if (typeof value !== 'number') return entry
+  const factor = 10 ** digits
+  return { value: Math.round(value * factor) / factor }
+}
+
 export function formatChargingSession(
   data: LiveChargingSession | null,
   state: VehicleState | null = null,
@@ -612,20 +627,23 @@ export function formatChargingSession(
 
   const soc = data.soc?.value
   if (soc !== undefined && soc !== null) {
-    lines.push(`  ${bar(soc)}  ${c.bold(`${soc}%`)}`)
+    const rounded = Math.round(soc)
+    lines.push(`  ${bar(rounded)}  ${c.bold(`${rounded}%`)}`)
   }
-  add('Power', data.power, ' kW')
-  add('Range added', data.rangeAddedThisSession, ' miles')
-  add('Energy charged', data.totalChargedEnergy, ' kWh')
-  add('Current', data.current, ' A')
+  add('Power', rounded(data.power, 1), ' kW')
+  add('Range added', rounded(data.rangeAddedThisSession, 1), ' miles')
+  add('Energy charged', rounded(data.totalChargedEnergy, 1), ' kWh')
+  add('Current', rounded(data.current, 1), ' A')
   if (data.timeElapsed) lines.push(kv('Time elapsed', data.timeElapsed))
-  add('Time remaining', data.timeRemaining, ' min')
+  add('Time remaining', rounded(data.timeRemaining, 0), ' min')
 
   if (data.isRivianCharger) lines.push(kv('Network', c.green('Rivian Adventure Network')))
   if (data.isFreeSession) {
     lines.push(kv('Cost', c.green('Free')))
   } else if (data.currentPrice) {
-    lines.push(kv('Cost so far', `${data.currentCurrency || '$'}${data.currentPrice}`))
+    const amount = Number(data.currentPrice)
+    const price = Number.isFinite(amount) ? amount.toFixed(2) : String(data.currentPrice)
+    lines.push(kv('Cost so far', `${currencyPrefix(data.currentCurrency)}${price}`))
   }
 
   add('Ready by', data.timeReady)
@@ -699,8 +717,7 @@ export function formatChargingHistory(sessions: HistoryRow[] | null | undefined,
 
     let cost = '-'
     if (s.paidTotal != null && s.paidTotal > 0) {
-      const currency = s.currencyCode === 'USD' ? '$' : s.currencyCode ? `${s.currencyCode} ` : ''
-      cost = `${currency}${s.paidTotal.toFixed(2)}`
+      cost = `${currencyPrefix(s.currencyCode, '')}${s.paidTotal.toFixed(2)}`
     } else if (s.paidTotal === 0) {
       cost = c.green('Free')
     }

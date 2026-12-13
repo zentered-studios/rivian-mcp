@@ -618,3 +618,51 @@ describe('missing names and currency', () => {
     assert.match(strip(formatChargingSchedule(chargingSchedule)), /\(8h\)/)
   })
 })
+
+describe('live charging session rounding', () => {
+  const live = {
+    ...chargingSession,
+    soc: { value: 48.600002 },
+    power: { value: 11.200000762939453 },
+    current: { value: 46.99999237060547 },
+    rangeAddedThisSession: { value: 12.3456 },
+    totalChargedEnergy: { value: 7.8912345 },
+    timeRemaining: { value: 41.6 },
+  } as never
+
+  test('rounds soc, power, current, energy, range and time', () => {
+    const out = strip(formatChargingSession(live))
+    assert.match(out, /49%/)
+    assert.match(out, /Power\s+11\.2 kW/)
+    assert.match(out, /Current\s+47 A/)
+    assert.match(out, /Energy charged\s+7\.9 kWh/)
+    assert.match(out, /Range added\s+12\.3 miles/)
+    assert.match(out, /Time remaining\s+42 min/)
+    assert.doesNotMatch(out, /\d\.\d{3}/)
+  })
+
+  const priced = (currentPrice: unknown, currentCurrency: string | null) =>
+    strip(
+      formatChargingSession({
+        ...chargingSession,
+        isFreeSession: false,
+        currentPrice,
+        currentCurrency,
+      } as never),
+    )
+
+  test('prints cost with two decimals', () => {
+    assert.match(priced(6.4, '$'), /Cost so far\s+\$6\.40/)
+    assert.match(priced('6.4', 'USD'), /Cost so far\s+\$6\.40/)
+  })
+
+  test('puts a space between a currency code and the amount', () => {
+    assert.match(priced(6.4, 'EUR'), /Cost so far\s+EUR 6\.40/)
+  })
+
+  test('prints the amount alone when the currency is null', () => {
+    const out = priced(6.4, null)
+    assert.match(out, /Cost so far\s+\$?6\.40/)
+    assert.doesNotMatch(out, /null/)
+  })
+})
