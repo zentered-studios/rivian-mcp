@@ -89,7 +89,7 @@ Export your route, places and stats for [Roadbook](https://roadbook.us), an elec
 | `list_drives`                  | Drives with places, local times, energy, elevation and quality                              |
 | `get_drive`                    | One drive as a GeoJSON Feature with the route and all stats                                 |
 | `export_drive`                 | One drive or a date range as a Roadbook payload, GeoJSON or GPX                             |
-| `get_parked_energy`            | Parked energy use, locked against unlocked, charging and not, at your parking place         |
+| `get_parked_energy`            | Whether parked locked or unlocked uses more energy, charging and not, awake and asleep      |
 | `recorder_status`              | Whether data is arriving (ok, stale or signed out), the last message and the last error     |
 | `rivian_get_user_info`         | Your account, vehicles and software versions                                                |
 | `rivian_get_vehicle_state`     | Live battery, doors, tires, location, climate and OTA (over-the-air software update) status |

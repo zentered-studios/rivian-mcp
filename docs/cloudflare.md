@@ -146,7 +146,7 @@ Tested in the Codex desktop app.
 - "Show my last drive." Claude shows a map, elevation and speed.
 - "Show my stats for the last 30 days."
 - "Show my charging sessions."
-- "Does the car use more energy parked locked or unlocked?" The answer needs recorded lock changes; time before lock recording counts as unknown.
+- "Does the car use more energy parked locked or unlocked?" The answer opens with both rates, the difference in kWh per 12 h and per day, and the share of time the car was awake or asleep. Each side needs 2 h covered by battery samples. Until then it compares the side that has them against time with no lock record and lists the hours still missing. Time before lock recording counts as unknown.
 - Everything the local version answers: "What's my battery level?", "Is there a software update?"
 
 ## When Rivian signs you out
