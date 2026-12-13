@@ -666,3 +666,34 @@ describe('live charging session rounding', () => {
     assert.doesNotMatch(out, /null/)
   })
 })
+
+describe('0.0.0 update placeholder', () => {
+  const placeholder = {
+    ...otaDetails,
+    availableOTAUpdateDetails: { url: null, version: '0.0.0', locale: null },
+  }
+
+  test('formatOTAStatus treats it as no update', () => {
+    const out = strip(formatOTAStatus(placeholder))
+    assert.doesNotMatch(out, /0\.0\.0|Update available/)
+    assert.match(out, /up to date/)
+  })
+
+  test('formatUserInfo treats it as no update', () => {
+    const car = {
+      ...userInfo.vehicles[0].vehicle,
+      availableOTAUpdateDetails: placeholder.availableOTAUpdateDetails,
+    }
+    const out = strip(
+      formatUserInfo({ ...userInfo, vehicles: [{ ...userInfo.vehicles[0], vehicle: car }] }),
+    )
+    assert.doesNotMatch(out, /0\.0\.0|Update available/)
+    assert.match(out, /up to date/i)
+  })
+
+  test('formatUserInfo prints the Software label once per vehicle', () => {
+    const out = strip(formatUserInfo(userInfo))
+    assert.equal(out.match(/Software/g)?.length, 1)
+    assert.match(out, /Software\s+v2025\.42\.0/)
+  })
+})

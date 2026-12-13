@@ -32,6 +32,11 @@ function isZeroish(val: unknown) {
 const noData = (what: string) =>
   c.yellow(`No ${what} returned. Your session may have expired. Sign in again.`)
 
+// The API reports version 0.0.0 when no update is waiting
+function hasUpdate(details: { version: string } | null | undefined) {
+  return !!details && !isZeroish(details.version)
+}
+
 export function formatUserInfo(user: UserInfo | null | undefined) {
   if (!user) return noData('account data')
   const lines: (string | null)[] = [
@@ -67,14 +72,19 @@ export function formatUserInfo(user: UserInfo | null | undefined) {
 
     // API returns a Boolean
     if (car.otaEarlyAccessStatus === true) lines.push(kv('OTA early access', c.green('Yes')))
-    if (car.currentOTAUpdateDetails) {
-      lines.push(kv('Software', `v${car.currentOTAUpdateDetails.version}`))
-    }
-    if (car.availableOTAUpdateDetails) {
-      lines.push(kv('Update available', c.yellow(`v${car.availableOTAUpdateDetails.version}`)))
-      lines.push(kv('Release notes', car.availableOTAUpdateDetails.url))
-    } else {
+    const available = hasUpdate(car.availableOTAUpdateDetails)
+      ? car.availableOTAUpdateDetails
+      : null
+    const current = car.currentOTAUpdateDetails
+    if (current) {
+      const note = available ? '' : ` ${c.green('(up to date)')}`
+      lines.push(kv('Software', `v${current.version}${note}`))
+    } else if (!available) {
       lines.push(kv('Software', c.green('Up to date')))
+    }
+    if (available) {
+      lines.push(kv('Update available', c.yellow(`v${available.version}`)))
+      lines.push(kv('Release notes', available.url))
     }
     lines.push('')
   }
@@ -581,11 +591,10 @@ export function formatOTAStatus(ota: OtaStatus | null | undefined) {
     lines.push(kv('Status', statusColor(otaStatus)))
   }
 
-  if (ota.availableOTAUpdateDetails) {
-    lines.push(kv('Update available', c.yellow(`v${ota.availableOTAUpdateDetails.version}`)))
-    if (ota.availableOTAUpdateDetails.url) {
-      lines.push(kv('Release notes', ota.availableOTAUpdateDetails.url))
-    }
+  if (hasUpdate(ota.availableOTAUpdateDetails)) {
+    const available = ota.availableOTAUpdateDetails
+    lines.push(kv('Update available', c.yellow(`v${available?.version}`)))
+    if (available?.url) lines.push(kv('Release notes', available.url))
   } else if (otaStatus && otaStatus.toLowerCase() !== 'idle') {
     lines.push('')
     lines.push(`  ${c.yellow('⏳')} Flagged for update. Details pending.`)
