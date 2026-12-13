@@ -275,6 +275,24 @@ describe('formatChargingHistory', () => {
     assert.match(out, /310 km/)
   })
 
+  test('says the list is partial when a vehicle failed to load', () => {
+    const out = strip(
+      formatChargingHistory(chargingSessions, 25, [
+        { vehicleId: 'v2', name: 'Wagon', error: 'HTTP 502' },
+      ]),
+    )
+    assert.match(out, /Partial list: the history for Wagon failed to load \(HTTP 502\)\./)
+    assert.match(out, /48\.7 kWh/)
+  })
+
+  test('says the list is partial when the vehicles that loaded have no sessions', () => {
+    const out = strip(
+      formatChargingHistory([], 25, [{ vehicleId: 'v2', name: null, error: 'HTTP 502' }]),
+    )
+    assert.match(out, /No charging history found/)
+    assert.match(out, /Partial list: the history for v2 failed to load \(HTTP 502\)\./)
+  })
+
   test('leaves out the vehicle column for a single vehicle', () => {
     const one = chargingSessions.map((s) => ({ ...s, vehicleId: 'a', vehicleName: 'Truck' }))
     const out = strip(formatChargingHistory(one))

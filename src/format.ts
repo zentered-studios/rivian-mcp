@@ -1,6 +1,7 @@
 import type {
   ChargingSchedule,
   DriversAndKeys,
+  FailedHistory,
   LiveChargingSession,
   OtaStatus,
   SessionSummary,
@@ -757,10 +758,18 @@ function formatChargingState(state: VehicleState | null) {
 // The fields formatChargingHistory reads
 type HistoryRow = Pick<SessionSummary, 'startInstant' | 'endInstant'> & Partial<SessionSummary>
 
-export function formatChargingHistory(sessions: HistoryRow[] | null | undefined, limit = Infinity) {
+/** `failed` lists vehicles whose history did not load, so the sessions are partial. */
+export function formatChargingHistory(
+  sessions: HistoryRow[] | null | undefined,
+  limit = Infinity,
+  failed: FailedHistory[] = [],
+) {
   if (sessions === null || sessions === undefined)
     return c.yellow('No charging history returned. Your session may have expired. Sign in again.')
-  if (!sessions.length) return c.dim('No charging history found.')
+  const partial = failed.map((f) =>
+    c.yellow(`Partial list: the history for ${f.name || f.vehicleId} failed to load (${f.error}).`),
+  )
+  if (!sessions.length) return [c.dim('No charging history found.'), ...partial].join('\n')
 
   const total = sessions.length
   sessions = sessions.slice(0, limit)
@@ -769,6 +778,7 @@ export function formatChargingHistory(sessions: HistoryRow[] | null | undefined,
       ? `Charging History (newest ${sessions.length} of ${total} sessions)`
       : `Charging History (${total} sessions)`
   const lines: (string | null)[] = [section(heading), '']
+  if (partial.length) lines.push(...partial, '')
 
   // Name the vehicle only when the rows come from more than one
   const vehicleOf = (s: HistoryRow) => s.vehicleName || s.vehicleId || '-'
