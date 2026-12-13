@@ -474,3 +474,44 @@ describe('door lock state as text', () => {
     assert.match(doorsOut(doorState('closed', locked)), /locked.*unlocked.*open.*unknown/)
   })
 })
+
+describe('null state values', () => {
+  const nul = { timeStamp: 't', value: null }
+
+  test('never prints [object Object] for null-valued entries', () => {
+    const out = strip(formatVehicleState({ batteryLevel: nul, distanceToEmpty: nul }))
+    assert.doesNotMatch(out, /\[object Object\]/)
+    assert.doesNotMatch(out, /batteryLevel|distanceToEmpty/)
+  })
+
+  test('skips value-less object entries', () => {
+    const out = strip(formatVehicleState({ mystery: { timeStamp: 't' } }))
+    assert.doesNotMatch(out, /\[object Object\]|mystery/)
+  })
+
+  test('does not print a section header without rows', () => {
+    const out = strip(formatVehicleState({ batteryLevel: nul, distanceToEmpty: nul }))
+    assert.doesNotMatch(out, /Battery & Range|Other/)
+    assert.equal(out, '')
+  })
+
+  test('keeps the header when a row exists', () => {
+    const out = strip(
+      formatVehicleState({ batteryLevel: { timeStamp: 't', value: 48.6 }, distanceToEmpty: nul }),
+    )
+    assert.match(out, /Battery & Range/)
+    assert.match(out, /49%/)
+  })
+
+  test('never prints null in the available build', () => {
+    const state = {
+      otaAvailableVersionYear: { timeStamp: 't', value: 2026 },
+      otaAvailableVersionWeek: nul,
+      otaAvailableVersionNumber: nul,
+    }
+    const out = strip(
+      formatVehicleState({ otaStatus: { timeStamp: 't', value: 'Idle' }, ...state }),
+    )
+    assert.doesNotMatch(out, /null/)
+  })
+})

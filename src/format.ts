@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from 'node:util'
 import type {
   ChargingSchedule,
   DriversAndKeys,
@@ -110,6 +111,8 @@ export function formatVehicleState(state: VehicleState) {
   // Battery & Range
   if ('batteryLevel' in state || 'distanceToEmpty' in state) {
     lines.push(section('Battery & Range'))
+    printed.add('batteryLevel')
+    printed.add('distanceToEmpty')
     const level = num('batteryLevel')
     const limit = v('batteryLimit')
     if (level !== null) {
@@ -372,7 +375,8 @@ export function formatVehicleState(state: VehicleState) {
       const yr = v('otaAvailableVersionYear')
       const wk = v('otaAvailableVersionWeek')
       const num = v('otaAvailableVersionNumber')
-      if (yr && !isZeroish(yr)) lines.push(kv('Available build', c.dim(`${yr}.${wk}.${num ?? 0}`)))
+      if (yr && !isZeroish(yr) && wk !== null)
+        lines.push(kv('Available build', c.dim(`${yr}.${wk}.${num ?? 0}`)))
     }
 
     const otaStatus = str('otaStatus')
@@ -530,8 +534,8 @@ export function formatVehicleState(state: VehicleState) {
   const remaining: (string | null)[] = []
   for (const [key, entry] of Object.entries(state)) {
     if (printed.has(key)) continue
-    const value = entry?.value ?? entry
-    if (value !== null && value !== undefined) {
+    const value = entry && typeof entry === 'object' ? entry.value : entry
+    if (value !== null && value !== undefined && typeof value !== 'object') {
       remaining.push(kv(key, value))
     }
   }
@@ -540,10 +544,16 @@ export function formatVehicleState(state: VehicleState) {
     lines.push(...remaining)
   }
 
-  return lines
+  return dropEmptySections(lines)
     .filter((l) => l !== null)
     .join('\n')
     .trim()
+}
+
+// A header followed by a blank line or the end has no rows
+function dropEmptySections(lines: (string | null)[]) {
+  const isHeader = (l: string | null) => l !== null && /^\S.* ━+$/.test(stripVTControlCharacters(l))
+  return lines.filter((l, i) => !(isHeader(l) && (lines[i + 1] === '' || i === lines.length - 1)))
 }
 
 export function formatOTAStatus(ota: OtaStatus) {
