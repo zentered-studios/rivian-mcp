@@ -9,6 +9,12 @@ export type LockState = 'locked' | 'unlocked'
 export type StateKind = 'lock' | 'power'
 /** Event value for time the recorder does not know the state: outages, sign-outs, GPS only. */
 export const UNKNOWN = 'unknown'
+/**
+ * Silence longer than this marks lock and power unknown from the last message, and makes
+ * `recorder_status` report the feed as stale. Rivian closes every ~3 minutes and replays
+ * current values on each subscribe, so a healthy recorder hears data at least every few minutes.
+ */
+export const SILENCE_MS = 10 * 60_000
 
 export interface StateEvent {
   /** Unix epoch ms, from the vehicle. */

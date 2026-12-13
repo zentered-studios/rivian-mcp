@@ -56,6 +56,7 @@ import {
   hasDoorValue,
   type LockState,
   mergeDoorLocks,
+  SILENCE_MS,
   type StateEvent,
   type StateKind,
   UNKNOWN,
@@ -83,12 +84,6 @@ const BACKOFF_MAX_MS = 15 * 60_000
  * it restarts. A received lock value resets the count.
  */
 const MAX_LOCK_FAILURES = 3
-/**
- * Silence longer than this marks lock and power unknown from the last message, and makes
- * `recorder_status` report the feed as stale. Rivian closes every ~3 minutes and replays
- * current values on each subscribe, so a healthy recorder hears data at least every few minutes.
- */
-export const SILENCE_MS = 10 * 60_000
 /** While the feed stays silent, the session is checked over HTTP at most this often. */
 const STALE_CHECK_MS = 15 * 60_000
 const RECONNECT_TEXT = 'Reconnect the Rivian connector to sign in again.'
