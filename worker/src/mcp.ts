@@ -16,6 +16,7 @@ import {
   toGeoJsonFeature,
   toGpx,
 } from './export.ts'
+import { describeGaps, gapsView, type RecordingGap, recordingGaps } from './gaps.ts'
 import { geocodeKey, type PlaceInfo, reverseGeocodeMany } from './geocode.ts'
 import { RVM_CHARGE_BREAKDOWN } from './parallax.ts'
 import {
@@ -118,6 +119,47 @@ export function describeDrive(d: DriveFacts, open: boolean): string {
   ].join('\n')
 }
 
+/**
+ * Recording gaps in [from, to] for every vehicle with recorded data: silences from power
+ * events and odometer jumps between drives. See gaps.ts.
+ */
+export async function loadGaps(
+  db: D1Database,
+  from: number,
+  to: number,
+  now = Date.now(),
+): Promise<RecordingGap[]> {
+  const { results: vehicles } = await db
+    .prepare(
+      'SELECT DISTINCT vehicle_id FROM state_events UNION SELECT DISTINCT vehicle_id FROM drives',
+    )
+    .all<{ vehicle_id: string }>()
+  const gaps: RecordingGap[] = []
+  for (const { vehicle_id: vehicleId } of vehicles) {
+    const [drives, events] = await Promise.all([
+      db
+        .prepare(PARKED_DRIVES_SQL)
+        .bind(vehicleId, from, to, MIN_DRIVE_M)
+        .all<DriveRow>()
+        .then(({ results }) => results.map(parkedDrive)),
+      db
+        .prepare(STATE_EVENTS_SQL)
+        .bind(vehicleId, from, to)
+        .all<StateEvent & { kind: string }>()
+        .then(({ results }) => results),
+    ])
+    const power = events.filter((e) => e.kind === 'power')
+    gaps.push(...recordingGaps({ drives, power, from, to, now }))
+  }
+  return gaps.sort((a, b) => a.from - b.from)
+}
+
+/** Tool text with the gap lines after it, and the gaps for structured output. */
+export function withGaps(body: string, gaps: readonly RecordingGap[], now = Date.now()) {
+  const note = describeGaps(gaps, now)
+  return { text: note ? `${body}\n\n${note}` : body, gaps: gapsView(gaps, now) }
+}
+
 const driveById = (db: D1Database, id: string) =>
   db.prepare('SELECT * FROM drives WHERE id = ?').bind(id).first<DriveRow>()
 
@@ -167,7 +209,9 @@ export function registerTools(server: McpServer, env: Env): void {
         `coarse routes). Drives under ${DEFAULT_MIN_DISTANCE_KM} km are hidden unless min_distance_km is`,
         'lower. Use it to find a drive id. For one route with its track use get_drive; to export for',
         'Roadbook use export_drive; for a visual card use show_drive. Returns text plus structured',
-        'data, and "No drives recorded" when nothing matches.',
+        'data, and "No drives recorded" when nothing matches. Recording gaps in the period (the',
+        'recorder silent for an hour or more, or the odometer moving between drives) are listed as',
+        '"Missing data" lines and in `gaps`, so an empty list is not read as no driving.',
         RECORDED_READ_ONLY,
       ].join(' '),
       inputSchema: z.object({
@@ -201,14 +245,26 @@ export function registerTools(server: McpServer, env: Env): void {
           limit,
         )
         .all<DriveRow>()
-      if (results.length === 0) return text('No drives recorded for that range.')
+      // The period the list covers: since, or the oldest drive listed, or 30 days.
+      const now = Date.now()
+      const to = until ? Math.min(dayEnd(until), now) : now
+      const from = since
+        ? dayStart(since)
+        : (results.at(-1)?.started_at ?? to - DEFAULT_PARKED_DAYS * DAY_MS)
+      const gaps = await loadGaps(env.DB, from, to, now)
+      if (results.length === 0) {
+        const empty = withGaps('No drives recorded for that range.', gaps, now)
+        return { ...text(empty.text), structuredContent: { drives: [], gaps: empty.gaps } }
+      }
       const drives = await enrichDrives(env.DB, results)
       const total = drives.reduce((sum, d) => sum + d.distanceM, 0)
       const openIds = new Set(results.filter((r) => r.ended_at === null).map((r) => r.id))
       const body = drives.map((d) => describeDrive(d, openIds.has(d.id))).join('\n\n')
+      const out = withGaps(`${drives.length} drives, ${km(total)}\n\n${body}`, gaps, now)
       return {
-        ...text(`${drives.length} drives, ${km(total)}\n\n${body}`),
+        ...text(out.text),
         structuredContent: {
+          gaps: out.gaps,
           drives: drives.map((d) => ({
             id: d.id,
             started_at: utcIso(d.startedAt),
