@@ -1,5 +1,5 @@
 // Recorder: one Durable Object that holds the Rivian websocket and records drives, charging
-// samples and lock and power changes to D1.
+// samples, lock and power changes and other Parallax topics to D1.
 // The open websocket keeps the object in memory; a 60 s alarm reconnects it after
 // evictions, deploys and errors.
 
@@ -63,6 +63,18 @@ import {
   vehicleLock,
 } from './state-events.ts'
 import {
+  decodeTopic,
+  MAX_ROWS_PER_HOUR,
+  parseTopicId,
+  pendingDue,
+  shouldStore,
+  TOPIC_ID_PREFIX,
+  TOPIC_RVMS,
+  TOPICS,
+  type TopicSample,
+  topicId,
+} from './topics.ts'
+import {
   classifyStateError,
   pointFromVehicleState,
   STATE_ID_PREFIX,
@@ -89,6 +101,8 @@ const STALE_CHECK_MS = 15 * 60_000
 const RECONNECT_TEXT = 'Reconnect the Rivian connector to sign in again.'
 /** Flush buffered points to D1 after this many (one minute at the 5 s interval). */
 const FLUSH_POINTS = 12
+/** Window of the per-topic row budget, MAX_ROWS_PER_HOUR. */
+const HOUR_MS = 60 * 60_000
 
 const PARALLAX_SUBSCRIPTION = `subscription ParallaxMessages($vehicleId: String!, $rvms: [String!]) {
   parallaxMessages(vehicleId: $vehicleId, rvms: $rvms) { payload timestamp rvm }
@@ -133,6 +147,13 @@ export interface RecorderStatus {
   lockRecording: { state: 'waiting' | 'on' | 'off'; detail: string | null }
   /** Live lock and power state per vehicle; null when unknown since the last restart. */
   vehicleStates: { vehicleId: string; lock: LockState | null; power: PowerState | null }[]
+  /**
+   * Other Parallax topics (topics.ts). `subscribed` counts topics asked for on each connection.
+   * `rejected`: Rivian says the topic does not exist; not asked again until the recorder restarts.
+   * `failed`: the subscription failed on this connection and is retried on the next.
+   * `throttled`: hit MAX_ROWS_PER_HOUR since the recorder started.
+   */
+  extraTopics: { subscribed: number; rejected: string[]; failed: string[]; throttled: string[] }
 }
 
 export class Recorder extends DurableObject<Env> {
@@ -175,6 +196,21 @@ export class Recorder extends DurableObject<Env> {
   private lockFailedThisConnection = false
   /** Vehicles whose current vehicleState subscription asks for the lock fields. */
   private lockSubscriptions = new Set<string>()
+  /** Last stored topic row per `${vehicleId} ${rvm}`. Lost on eviction: the primary key then drops replays. */
+  private topicLast = new Map<string, TopicSample>()
+  /** The newest change held back by a topic's minMs, per `${vehicleId} ${rvm}`. The alarm stores it. */
+  private topicPending = new Map<
+    string,
+    { vehicleId: string; rvm: string; ts: number; payload: string }
+  >()
+  /** Rows stored per `${vehicleId} ${rvm}` in the current hour window. */
+  private topicBudget = new Map<string, { since: number; rows: number }>()
+  /** Topics Rivian says do not exist. In memory: a restart asks again. */
+  private rejectedTopics = new Set<string>()
+  /** Topics whose subscription failed on this connection. */
+  private failedTopics = new Set<string>()
+  /** Topics that hit MAX_ROWS_PER_HOUR since the object started. */
+  private throttledTopics = new Set<string>()
 
   /**
    * OAuth sign-in. The typed password logs in to a separate session; the recording session is
@@ -315,6 +351,12 @@ export class Recorder extends DurableObject<Env> {
           power: s?.power ?? null,
         }
       }),
+      extraTopics: {
+        subscribed: TOPIC_RVMS.filter((rvm) => !this.rejectedTopics.has(rvm)).length,
+        rejected: [...this.rejectedTopics],
+        failed: [...this.failedTopics].filter((rvm) => !this.rejectedTopics.has(rvm)),
+        throttled: [...this.throttledTopics],
+      },
     }
   }
 
@@ -348,6 +390,7 @@ export class Recorder extends DurableObject<Env> {
       // The points stay buffered; the next watchdog alarm writes them again.
       await this.fail(error)
     }
+    await this.flushTopics(now)
     // During a backoff only the flush above runs.
     if (Date.now() >= this.retryAt) await this.reconnect()
     await this.scheduleAlarm()
@@ -567,6 +610,7 @@ export class Recorder extends DurableObject<Env> {
       this.retryAt = 0
       this.lockSubscriptions.clear()
       this.lockFailedThisConnection = false
+      this.failedTopics.clear()
       for (const vehicle of vehicles) {
         ws.send(
           JSON.stringify({
@@ -580,11 +624,28 @@ export class Recorder extends DurableObject<Env> {
           }),
         )
         this.subscribeState(ws, vehicle.id, !this.lockFieldsRejected)
+        this.subscribeTopics(ws, vehicle.id)
       }
       const lastSeen = await this.lastSeen()
       if (lastSeen !== null && Date.now() - lastSeen > SILENCE_MS) {
         for (const vehicle of vehicles)
           await this.markUnknown(vehicle.id, ['lock', 'power'], lastSeen)
+      }
+    } else if (
+      (message.type === 'next' || message.type === 'error') &&
+      message.id?.startsWith(TOPIC_ID_PREFIX)
+    ) {
+      const topic = parseTopicId(message.id)
+      if (!topic) return
+      const parallax = message.type === 'next' ? message.payload?.data?.parallaxMessages : null
+      if (parallax) {
+        await this.onTopic(topic.vehicleId, parallax)
+      } else if (message.type === 'error') {
+        this.topicFailed(topic.rvm, message.payload)
+      } else if (message.payload?.errors?.length) {
+        // Execution errors leave the operation open.
+        ws.send(JSON.stringify({ id: message.id, type: 'complete' }))
+        this.topicFailed(topic.rvm, message.payload.errors)
       }
     } else if (message.type === 'next' && message.id?.startsWith(STATE_ID_PREFIX)) {
       const vehicleId = message.id.slice(STATE_ID_PREFIX.length)
@@ -685,6 +746,107 @@ export class Recorder extends DurableObject<Env> {
         },
       }),
     )
+  }
+
+  /**
+   * One ParallaxMessages subscription per topic and vehicle, so a topic Rivian rejects cannot
+   * take the others down. Rejected topics are left out until the recorder restarts.
+   */
+  private subscribeTopics(ws: WebSocket, vehicleId: string): void {
+    for (const rvm of TOPIC_RVMS) {
+      if (this.rejectedTopics.has(rvm)) continue
+      ws.send(
+        JSON.stringify({
+          id: topicId(rvm, vehicleId),
+          type: 'subscribe',
+          payload: {
+            operationName: 'ParallaxMessages',
+            query: PARALLAX_SUBSCRIPTION,
+            variables: { vehicleId, rvms: [rvm] },
+          },
+        }),
+      )
+    }
+  }
+
+  /**
+   * A topic subscription failed. Missing topics are not asked again until a restart; anything
+   * else retries on the next connection. Shown in `status().extraTopics`, not in `lastError`.
+   */
+  private topicFailed(rvm: string, errors: unknown): void {
+    if (classifyStateError(errors) === 'missing') this.rejectedTopics.add(rvm)
+    else this.failedTopics.add(rvm)
+  }
+
+  /** One topic message: stored when it changed, held back when inside the topic's minMs. */
+  private async onTopic(
+    vehicleId: string,
+    msg: { payload: string; timestamp: string | number; rvm: string },
+  ): Promise<void> {
+    this.lastMessageAt = Date.now()
+    const topic = TOPICS[msg.rvm]
+    const ts = Number(msg.timestamp)
+    if (!topic || !Number.isFinite(ts)) return
+    const payload = msg.payload ?? ''
+    const key = `${vehicleId} ${msg.rvm}`
+    const last = this.topicLast.get(key)
+    if (shouldStore(last, ts, payload, topic.minMs)) {
+      if (await this.storeTopic(vehicleId, msg.rvm, ts, payload)) this.topicPending.delete(key)
+    } else if (last && ts > last.ts) {
+      // Back to the stored value: nothing is left to store.
+      if (payload === last.payload) this.topicPending.delete(key)
+      else this.topicPending.set(key, { vehicleId, rvm: msg.rvm, ts, payload })
+    }
+  }
+
+  /** Stores held-back topic changes whose minMs has passed. Called by the watchdog alarm. */
+  private async flushTopics(now: number): Promise<void> {
+    for (const [key, pending] of this.topicPending) {
+      const minMs = TOPICS[pending.rvm]?.minMs ?? 0
+      if (!pendingDue(this.topicLast.get(key), now, minMs)) continue
+      if (await this.storeTopic(pending.vehicleId, pending.rvm, pending.ts, pending.payload)) {
+        this.topicPending.delete(key)
+      }
+    }
+  }
+
+  /**
+   * Writes one topic row. Returns false only when the write failed, so the caller keeps the
+   * change for a retry. Over the hourly budget the row is dropped. A D1 error goes to
+   * `lastError` and never reaches drive, charging or power recording. `topicLast` moves only
+   * after a successful write.
+   */
+  private async storeTopic(
+    vehicleId: string,
+    rvm: string,
+    ts: number,
+    payload: string,
+  ): Promise<boolean> {
+    const key = `${vehicleId} ${rvm}`
+    const now = Date.now()
+    let budget = this.topicBudget.get(key)
+    if (!budget || now - budget.since >= HOUR_MS) {
+      budget = { since: now, rows: 0 }
+      this.topicBudget.set(key, budget)
+    }
+    if (budget.rows >= MAX_ROWS_PER_HOUR) {
+      this.throttledTopics.add(rvm)
+      return true
+    }
+    const data = decodeTopic(rvm, payload)
+    try {
+      await this.env.DB.prepare(
+        'INSERT OR IGNORE INTO topic_samples (vehicle_id, rvm, ts, payload, data) VALUES (?, ?, ?, ?, ?)',
+      )
+        .bind(vehicleId, rvm, ts, payload, data ? JSON.stringify(data) : null)
+        .run()
+    } catch (error) {
+      this.lastError = `Topic sample write failed (${rvm}): ${error instanceof Error ? error.message : String(error)}`
+      return false
+    }
+    budget.rows++
+    this.topicLast.set(key, { ts, payload })
+    return true
   }
 
   private async onParallax(

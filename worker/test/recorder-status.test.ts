@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { age, describeRecorder, lockRecordingText } from '../src/mcp.ts'
+import { age, describeRecorder, extraTopicsText, lockRecordingText } from '../src/mcp.ts'
 import type { RecorderStatus } from '../src/recorder.ts'
 import './support/cloudflare-stub.ts'
 
@@ -37,6 +37,7 @@ function status(overrides: Partial<RecorderStatus> = {}): RecorderStatus {
     sessionAt: NOW - 3 * 24 * 60 * MIN,
     lockRecording: { state: 'on', detail: null },
     vehicleStates: [],
+    extraTopics: { subscribed: 46, rejected: [], failed: [], throttled: [] },
     ...overrides,
   }
 }
@@ -55,6 +56,24 @@ test('a healthy recorder reads ok with the message age and sign-in time', () => 
   assert.equal(lines[0], 'Recording: ok')
   assert.equal(lines[1], 'Logged in: yes (signed in 2026-12-06T01:00:00Z, 3.0 days ago)')
   assert.match(text, /^Last message: 2026-12-09T00:58:00Z \(2 min ago\)$/m)
+  const lock = lines.findIndex((l) => l.startsWith('Lock recording:'))
+  assert.equal(lines[lock + 1], 'Extra topics: 46 subscribed')
+})
+
+test('extraTopicsText lists rejected, failed and over-budget topics only when there are some', () => {
+  assert.equal(
+    extraTopicsText({ subscribed: 46, rejected: [], failed: [], throttled: [] }),
+    '46 subscribed',
+  )
+  assert.equal(
+    extraTopicsText({
+      subscribed: 44,
+      rejected: ['body.windows.states', 'charging.smart_charging.settings'],
+      failed: ['dynamics.vehicle.range'],
+      throttled: ['dynamics.vehicle.gear'],
+    }),
+    '44 subscribed, rejected: body.windows.states, charging.smart_charging.settings, failed on this connection: dynamics.vehicle.range, over budget: dynamics.vehicle.gear',
+  )
 })
 
 test('a stale recorder says so on the first line even when logged in and connected', () => {

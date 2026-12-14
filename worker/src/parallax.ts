@@ -19,7 +19,7 @@ export const CHARGING_RVMS = [
 ]
 export const RVMS = [RVM_GNSS, RVM_POWER, RVM_ODOMETER, ...CHARGING_RVMS]
 
-type Field = { field: number; wire: number; value: number | Uint8Array }
+export type Field = { field: number; wire: number; value: number | Uint8Array }
 
 export function readFields(bytes: Uint8Array): Field[] {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
@@ -57,10 +57,10 @@ export function readFields(bytes: Uint8Array): Field[] {
   return fields
 }
 
-const fromBase64 = (payload: string): Uint8Array =>
+export const fromBase64 = (payload: string): Uint8Array =>
   Uint8Array.from(atob(payload), (c) => c.charCodeAt(0))
 
-const numberField = (fields: Field[], field: number, wire: number): number | undefined => {
+export const numberField = (fields: Field[], field: number, wire: number): number | undefined => {
   const found = fields.find((f) => f.field === field && f.wire === wire)
   return typeof found?.value === 'number' ? found.value : undefined
 }
