@@ -258,3 +258,48 @@ test('the vehicle comes from the recorded data or vehicle_id', async () => {
   const picked = await t.call('get_topic_history', { topic: RANGE, vehicle_id: 'v1' })
   assert.equal((data(picked).samples as Sample[]).length, 5)
 })
+
+test('list_state_events pages lock and power changes without splitting a timestamp', async () => {
+  const t = setup()
+  const event = t.sqlite.prepare(
+    'INSERT INTO state_events (vehicle_id, kind, ts, value) VALUES (?, ?, ?, ?)',
+  )
+  event.run('v1', 'lock', NOW - 3 * H, 'locked')
+  event.run('v1', 'power', NOW - 2 * H, 'unknown')
+  // A lock and a power row at the same ts.
+  event.run('v1', 'lock', NOW - H, 'unlocked')
+  event.run('v1', 'power', NOW - H, 'go')
+  const first = await t.call('list_state_events', { limit: 1 })
+  assert.deepEqual(data(first).events, [
+    { at: '2026-12-13T11:00:00Z', kind: 'lock', value: 'unlocked' },
+    { at: '2026-12-13T11:00:00Z', kind: 'power', value: 'go' },
+  ])
+  const second = await t.call('list_state_events', {
+    limit: 1,
+    cursor: data(first).next_cursor,
+  })
+  assert.deepEqual(data(second).events, [
+    { at: '2026-12-13T10:00:00Z', kind: 'power', value: 'unknown' },
+  ])
+  const third = await t.call('list_state_events', { limit: 1, cursor: data(second).next_cursor })
+  assert.deepEqual(data(third).events, [
+    { at: '2026-12-13T09:00:00Z', kind: 'lock', value: 'locked' },
+  ])
+  // The 30-day-old power row from setup ends the list.
+  const fourth = await t.call('list_state_events', { limit: 1, cursor: data(third).next_cursor })
+  assert.equal((data(fourth).events as unknown[]).length, 1)
+  assert.equal(data(fourth).next_cursor, null)
+
+  const locks = await t.call('list_state_events', { kind: 'lock' })
+  assert.deepEqual(
+    (data(locks).events as { value: string }[]).map((e) => e.value),
+    ['unlocked', 'locked'],
+  )
+  assert.match(
+    locks.content[0].text,
+    /^2 changes \(vehicle v1\)\n\n2026-12-13T11:00:00Z lock unlocked\n/,
+  )
+  const none = await t.call('list_state_events', { since: '2026-12-14' })
+  assert.match(none.content[0].text, /No lock or power changes recorded in that range\.$/)
+  assert.throws(() => t.call('list_state_events', { kind: 'doors' }))
+})

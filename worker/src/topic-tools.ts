@@ -6,7 +6,8 @@ import { z } from 'zod'
 import { text } from '../../src/tools.ts'
 import { DAY_MS } from './battery.ts'
 import { dateArg, dayEnd, dayStart, RECORDED_READ_ONLY, recordedVehicles } from './mcp.ts'
-import { topicCatalogSql, topicHistorySql } from './queries.ts'
+import { stateEventsPageSql, topicCatalogSql, topicHistorySql } from './queries.ts'
+import { SILENCE_MS } from './state-events.ts'
 import { utcIso } from './timezone.ts'
 import { confirmedValues, decodeFields, hasConfirmed, topicNote } from './topic-decode.ts'
 import { ALL_TOPICS, type TopicTable, tableFor } from './topics.ts'
@@ -15,6 +16,7 @@ import { ALL_TOPICS, type TopicTable, tableFor } from './topics.ts'
 const DEFAULT_CATALOG_DAYS = 7
 const MAX_HISTORY = 500
 const DEFAULT_HISTORY = 50
+const DEFAULT_EVENTS = 100
 /** Sample lines in the text stop here; structured data holds the full value. */
 const MAX_LINE_VALUE = 300
 
@@ -345,6 +347,78 @@ export function registerTopicTools(server: McpServer, env: Env): void {
           samples,
           next_cursor: nextCursor,
         },
+      }
+    },
+  )
+
+  server.registerTool(
+    'list_state_events',
+    {
+      description: [
+        'List recorded lock and power changes, newest first: one row per change with its time, kind',
+        '(lock or power) and value. Lock values are locked (all four doors) or unlocked (any door);',
+        'power values are sleep, standby, ready or go. The value unknown marks where the recorder',
+        'stopped knowing the state: the lock query fell back to GPS only, Rivian ended the session, or',
+        `the feed was silent for over ${SILENCE_MS / 60_000} minutes (stamped with the last message time). The state stays`,
+        'unknown until the next row. Pages hold up to',
+        `${MAX_HISTORY} rows; pass next_cursor back as cursor for the next page (null when done). For energy`,
+        'used while parked locked or unlocked use get_parked_energy; for other recorded topics use',
+        'get_topic_history; for the live state use recorder_status. Returns text plus structured data,',
+        'and "No lock or power changes" when nothing is recorded in the range.',
+        RECORDED_READ_ONLY,
+      ].join(' '),
+      inputSchema: z.object({
+        kind: z
+          .enum(['lock', 'power'])
+          .optional()
+          .describe('Only lock or only power changes. Omit for both.'),
+        since: dateArg('Only changes on or after this date'),
+        until: dateArg('Only changes on or before this date'),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(MAX_HISTORY)
+          .default(DEFAULT_EVENTS)
+          .describe(
+            `Most rows to return, from 1 to ${MAX_HISTORY}. Defaults to ${DEFAULT_EVENTS}.`,
+          ),
+        cursor: z
+          .number()
+          .int()
+          .optional()
+          .describe('next_cursor from the previous page. It replaces until.'),
+        vehicle_id: vehicleArg,
+      }),
+      annotations: { readOnlyHint: true },
+    },
+    async ({ kind, since, until, limit, cursor, vehicle_id: requested }) => {
+      const vehicle = await pickVehicle(env.DB, requested)
+      if ('answer' in vehicle) return text(vehicle.answer)
+      const from = since ? dayStart(since) : 0
+      let to = until ? dayEnd(until) : Number.MAX_SAFE_INTEGER
+      if (cursor !== undefined) to = Math.min(to, cursor)
+      // Two more than the page: a lock and a power row can share the last ts, and the page
+      // keeps both, so the cursor never splits a timestamp.
+      const statement = env.DB.prepare(stateEventsPageSql(kind !== undefined))
+      const { results } = await (kind
+        ? statement.bind(vehicle.id, from, to, limit + 2, kind)
+        : statement.bind(vehicle.id, from, to, limit + 2)
+      ).all<{ kind: string; ts: number; value: string }>()
+      const page = results.slice(0, limit)
+      while (page.length < results.length && results[page.length].ts === page.at(-1)?.ts) {
+        page.push(results[page.length])
+      }
+      const last = page.at(-1)
+      const nextCursor = results.length > page.length && last ? last.ts - 1 : null
+      const events = page.map((e) => ({ at: utcIso(e.ts), kind: e.kind, value: e.value }))
+      const body = events.length
+        ? events.map((e) => `${e.at} ${e.kind} ${e.value}`).join('\n')
+        : 'No lock or power changes recorded in that range.'
+      const more = nextCursor === null ? '' : `\n\nMore rows: pass cursor ${nextCursor}.`
+      return {
+        ...text(`${events.length} changes (vehicle ${vehicle.id})\n\n${body}${more}`),
+        structuredContent: { vehicle_id: vehicle.id, events, next_cursor: nextCursor },
       }
     },
   )

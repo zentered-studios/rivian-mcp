@@ -88,3 +88,11 @@ FROM json_each(?2) j LEFT JOIN ${table} l ON l.vehicle_id = ?1 AND l.rvm = j.val
 export const topicHistorySql = (table: TopicTable, order: 'newest' | 'oldest') =>
   `SELECT ts, payload FROM ${table} WHERE vehicle_id = ?1 AND rvm = ?2 AND ts BETWEEN ?3 AND ?4
 ORDER BY ts ${order === 'newest' ? 'DESC' : 'ASC'} LIMIT ?5`
+
+/**
+ * Binds: vehicle, from, to, limit, kind (only when `withKind`). Lock and power rows, newest
+ * first. A lock and a power row can share a ts; kind orders them.
+ */
+export const stateEventsPageSql = (withKind: boolean) =>
+  `SELECT kind, ts, value FROM state_events WHERE vehicle_id = ?1 AND ts BETWEEN ?2 AND ?3${withKind ? ' AND kind = ?5' : ''}
+ORDER BY ts DESC, kind LIMIT ?4`
