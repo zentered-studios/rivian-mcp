@@ -11,8 +11,11 @@ export const SOC_LOOKBACK_MS = 30 * 60_000
 export const SOC_START_GRACE_MS = 2 * 60_000
 /** A drive's end SoC may come from a sample up to this long after it ends. */
 export const SOC_LOOKAHEAD_MS = 60_000
-/** SoC samples further apart than this split two charging sessions. */
-export const SESSION_GAP_MS = 20 * 60_000
+/**
+ * SoC samples further apart than this split two charging sessions. Battery state arrives only
+ * when SoC changes: at 1.4 kW a step takes 21 to 23 minutes (2026-12-13), longer at lower power.
+ */
+export const SESSION_GAP_MS = 60 * 60_000
 /** A charging session must add at least this much SoC, so drift is not a session. */
 export const SESSION_MIN_SOC_PCT = 1
 
