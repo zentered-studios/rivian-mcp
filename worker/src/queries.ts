@@ -96,3 +96,61 @@ ORDER BY ts ${order === 'newest' ? 'DESC' : 'ASC'} LIMIT ?5`
 export const stateEventsPageSql = (withKind: boolean) =>
   `SELECT kind, ts, value FROM state_events WHERE vehicle_id = ?1 AND ts BETWEEN ?2 AND ?3${withKind ? ' AND kind = ?5' : ''}
 ORDER BY ts DESC, kind LIMIT ?4`
+
+/** A metric's rows: the metrics table, or a JSON value in charge_samples. From the catalog. */
+export type MetricSourceSpec = 'metrics' | { jsonPaths: string[] }
+
+/** The SQL value of a charging metric: the first non-null JSON path. Paths come from code. */
+function jsonValue(paths: string[]): string {
+  for (const p of paths) {
+    if (!/^\$\.[A-Za-z]+$/.test(p)) throw new Error(`Bad metric JSON path: ${p}`)
+  }
+  const parts = paths.map((p) => `json_extract(data, '${p}')`)
+  return parts.length === 1 ? parts[0] : `COALESCE(${parts.join(', ')})`
+}
+
+/**
+ * Binds: vehicle, metric name (metrics table) or rvm (charge_samples), from, to. The rows of one
+ * metric in [from, to] as (ts, value, label).
+ */
+export function metricSourceSql(spec: MetricSourceSpec): string {
+  if (spec === 'metrics') {
+    return 'SELECT ts, value, label FROM metrics WHERE vehicle_id = ?1 AND metric = ?2 AND ts BETWEEN ?3 AND ?4'
+  }
+  const value = jsonValue(spec.jsonPaths)
+  return `SELECT ts, ${value} AS value, NULL AS label FROM charge_samples
+WHERE vehicle_id = ?1 AND rvm = ?2 AND ts BETWEEN ?3 AND ?4 AND ${value} IS NOT NULL`
+}
+
+/** Binds: as metricSourceSql, then limit. Rows oldest first. */
+export const metricRowsSql = (spec: MetricSourceSpec) =>
+  `${metricSourceSql(spec)} ORDER BY ts LIMIT ?5`
+
+/**
+ * Binds: as metricSourceSql, then bucket ms, limit. One row per bucket, oldest first: the bucket
+ * start, count, min, max and avg of the values, and the value and label of its last row.
+ */
+export const metricBucketsSql = (spec: MetricSourceSpec) => `WITH src AS (${metricSourceSql(spec)}),
+g AS (SELECT ts / CAST(?5 AS INTEGER) AS b, COUNT(*) AS n, MIN(value) AS min, MAX(value) AS max,
+  AVG(value) AS avg, MAX(ts) AS last_ts FROM src GROUP BY b ORDER BY b LIMIT ?6)
+SELECT g.b * CAST(?5 AS INTEGER) AS from_ts, g.n, g.min, g.max, g.avg, s.value AS last, s.label AS last_label
+FROM g JOIN src s ON s.ts = g.last_ts ORDER BY g.b`
+
+/**
+ * Binds: vehicle, JSON array of metric names. Per metric in the metrics table: its first ts and
+ * its latest row. Primary key lookups only.
+ */
+export const METRIC_BOUNDS_SQL = `SELECT j.value AS metric,
+  (SELECT MIN(ts) FROM metrics WHERE vehicle_id = ?1 AND metric = j.value) AS first_ts,
+  l.ts AS last_ts, l.value, l.label
+FROM json_each(?2) j LEFT JOIN metrics l ON l.vehicle_id = ?1 AND l.metric = j.value
+  AND l.ts = (SELECT MAX(ts) FROM metrics WHERE vehicle_id = ?1 AND metric = j.value)`
+
+/** Binds: vehicle, rvm. A charging metric's first ts and its latest row, by the rvm index. */
+export function chargeMetricBoundsSql(jsonPaths: string[]): string {
+  const value = jsonValue(jsonPaths)
+  const rows = `FROM charge_samples WHERE vehicle_id = ?1 AND rvm = ?2 AND ${value} IS NOT NULL`
+  return `SELECT (SELECT ts ${rows} ORDER BY ts LIMIT 1) AS first_ts,
+  (SELECT ts ${rows} ORDER BY ts DESC LIMIT 1) AS last_ts,
+  (SELECT ${value} ${rows} ORDER BY ts DESC LIMIT 1) AS value, NULL AS label`
+}

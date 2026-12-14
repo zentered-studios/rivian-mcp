@@ -18,6 +18,7 @@ import {
 } from './export.ts'
 import { describeGaps, gapsView, type RecordingGap, recordingGaps } from './gaps.ts'
 import { geocodeKey, type PlaceInfo, reverseGeocodeMany } from './geocode.ts'
+import { registerMetricTools } from './metric-tools.ts'
 import { RVM_CHARGE_BREAKDOWN } from './parallax.ts'
 import {
   type BreakdownSample,
@@ -599,6 +600,7 @@ export function registerTools(server: McpServer, env: Env): void {
   )
 
   registerTopicTools(server, env)
+  registerMetricTools(server, env)
 }
 
 function answerJson(a: ParkedAnswer) {

@@ -34,7 +34,7 @@ const LABELS = [
   'adds the raw upstream decode and `payload` the base64 protobuf.',
 ].join(' ')
 
-const vehicleArg = z
+export const vehicleArg = z
   .string()
   .optional()
   .describe('Vehicle id, as in recorder_status. Omit when the recorder knows one vehicle.')
@@ -50,7 +50,7 @@ const includePayloadArg = z
   )
 
 /** The vehicle a call reads, or a text answer when there is none or the choice is unclear. */
-async function pickVehicle(
+export async function pickVehicle(
   db: D1Database,
   requested: string | undefined,
 ): Promise<{ id: string } | { answer: string }> {
