@@ -497,7 +497,26 @@ Rows marked "(upstream)" take their meaning from the proto files in `bretterer/r
 
 ### Parallax topics recorded in `topic_samples`
 
-The Worker recorder subscribes to 46 more read topics (`worker/src/topics.ts`), one `ParallaxMessages` subscription per topic with id `px:<rvm>:<vehicleId>`. It stores each change raw in the D1 table `topic_samples` (`payload`, base64) and decodes only the live-confirmed fields below into `data`. Upstream meanings come from `bretterer/rivian-python-client`.
+Upstream (`bretterer/rivian-python-client`, `src/rivian/parallax`, read 2026-12-13) registers 75 read decoders and 19 command topics. The Worker recorder stores all 75 read topics (`worker/src/topics.ts`):
+
+- 68 have their own `ParallaxMessages` subscription with id `px:<rvm>:<vehicleId>` (`TOPIC_RVMS`).
+- 3 arrive on the main subscription and are copied into `topic_samples`: `dynamics.vehicle.gnss` (at most one row per 5 minutes), `dynamics.vehicle.odometer` and `vehicle.power.state`. Drives, odometer and power events still come from the same messages.
+- 4 charging topics stay in `charge_samples`, which holds their raw payload and decoded data: `charging.session.status`, `charging.session.time_estimation`, `energy.high_voltage.battery_state`, `energy_edge_compute.graphs.charge_session_breakdown`.
+
+No topic is subscribed twice. `ALL_TOPICS` lists the 75; `tableFor(rvm)` names the table. `topic_samples` stores each change raw (`payload`, base64) and decodes only the live-confirmed fields below into `data`.
+
+A row is stored when the payload differs from the last stored row and lies at least the topic's `minMs` away, in either direction. Some topics send one message per item with its own timestamp: `device_table.vas_keyper.devices` sends one per key. The primary key drops replays, and a replay uses none of the hourly budget of 120 rows.
+
+**The 46 topics recorded before 2026-12-13:** `charging.session.{power,notification,remote_command,soc_slider,trip_target}`, `charging.energy.state` (4 kW, plus charging and charger states when the plug state changes), `charging.schedule.time_window`, `charging.smart_charging.{settings,smart_charging_info}`, `dynamics.vehicle.{range,efficiency,mass_estimate,gear,drive_mode,location}`, `dynamics.brakes.fluid_level`, `dynamics.tires.state`, `energy.low_voltage.battery_state` (1 health: 1 normal, 2 low), `energy.high_voltage.battery_characteristics`, `energy_edge_compute.graphs.{charging_graph_global,parked_energy_distributions,cold_weather_soc}`, `comfort.cabin.{cabin_temperatures,hvac_settings_status,climate_hold_status,climate_hold_setting,pet_mode_status,seat_conditioning_status,cabin_ventilation_setting,cabin_preconditioning_status,defrost_defog_status}`, `comfort.user_modes.state`, `body.{trailer.state,wipers.fluid_level,closures.states,locks.states,windows.states}`, `vehicle.profiles.active_user`, `vehicle.wheels.vehicle_wheels` (tire odometer m), `ota.{deployment.state,user_schedule.ota_config,ota_state.vehicle_ota_state}`, `departure.schedule.schedule`, `security.{alarm.state,video_monitoring.state}`, `parallax.wakeup.heartbeat`.
+
+**Added 2026-12-13 (22):** `geofence.geofence_service.favoriteGeofences` (saved place names or street addresses), `security.access.{immobilizer_state,passive_entry_debug,vas_fault,btm,passive_entry}`, `navigation.navigation_service.{trip_info,trip_progress}` (destinations, routes and live position), `device_table.vas_keyper.devices` (every driver's keys, with credential material), `vehicle.network.state`, `vehicle.setting.network` (Wi-Fi name and MAC addresses), `gearguard_streaming.privacy.{gearguard_streaming_in_vehicle_consent,gearguard_streaming_daily_limit}`, `user_passcodes.passcode_types.drive_auth`, `vehicle_access.passive_entry.passive_entry`, `vehicle_access.state.passive_entry`, `holiday_celebration.car_costume.{holiday_celebration_enabled,settings,state}`, `holiday_celebration.mobile_vehicle_settings.halloween_celebration_settings`, `secure_file_transfer.pet_snapshot.secure_file`, `charging.smart_charging.weighted_charging_forecast`. Plus the 3 copied from the main subscription.
+
+**Decoding.** Tools decode at read time; there is no backfill. `worker/proto/` holds the 19 read protos from upstream (MIT). `npm run gen:topic-schemas` turns them into `worker/src/topic-schemas.ts`, a field table per topic. `worker/src/topic-decode.ts` walks `readFields` with it. Each sample gets two labeled outputs:
+
+- `confirmed`: values checked against live payloads, with units in the key (`decodeTopic`, `decodeCharging`, `decodeGnss`, power, odometer), or null.
+- `fields`: every field under its upstream proto name. That is upstream meaning, not verified here. A field without a schema entry, or sent with another wire type, shows as `unknown_<n>`.
+
+Key credential bytes in `device_table.vas_keyper.devices` (fields named `credential`, `spake`, `salt`, and `SignedCloud.payload`) show as `"<N bytes>"` unless a tool call sets `include_payload`. Varints above 2^53 keep their exact digits as a string.
 
 **Live values, 2026-12-13 (2025 R1S, 2026.41.0, parked at home, charging at 1.4 kW):**
 
@@ -512,13 +531,38 @@ The Worker recorder subscribes to 46 more read topics (`worker/src/topics.ts`), 
 - `charging.session.soc_slider` field 1: 70, the charge limit %.
 - `energy_edge_compute.graphs.charge_session_breakdown` field 7: 740 minutes left; field 10: 4 km/h range rate.
 
-**Silent live (no message after subscribe, 2026-12-13):** `charging.smart_charging.settings`, `charging.smart_charging.smart_charging_info`, `body.windows.states`, `security.access.immobilizer_state`.
+**Silent live in the first spike (no message after subscribe, 2026-12-13):** `charging.smart_charging.settings`, `charging.smart_charging.smart_charging_info`, `body.windows.states`, `security.access.immobilizer_state`.
 
-**Recorded topics:** `charging.session.{power,notification,remote_command,soc_slider,trip_target}`, `charging.energy.state` (4 kW, plus charging and charger states when the plug state changes), `charging.schedule.time_window`, `charging.smart_charging.{settings,smart_charging_info}`, `dynamics.vehicle.{range,efficiency,mass_estimate,gear,drive_mode,location}`, `dynamics.brakes.fluid_level`, `dynamics.tires.state`, `energy.low_voltage.battery_state` (1 health: 1 normal, 2 low), `energy.high_voltage.battery_characteristics`, `energy_edge_compute.graphs.{charging_graph_global,parked_energy_distributions,cold_weather_soc}`, `comfort.cabin.{cabin_temperatures,hvac_settings_status,climate_hold_status,climate_hold_setting,pet_mode_status,seat_conditioning_status,cabin_ventilation_setting,cabin_preconditioning_status,defrost_defog_status}`, `comfort.user_modes.state`, `body.{trailer.state,wipers.fluid_level,closures.states,locks.states,windows.states}`, `vehicle.profiles.active_user`, `vehicle.wheels.vehicle_wheels` (tire odometer m), `ota.{deployment.state,user_schedule.ota_config,ota_state.vehicle_ota_state}`, `departure.schedule.schedule`, `security.{alarm.state,video_monitoring.state}`, `parallax.wakeup.heartbeat`.
+**Second spike (2026-12-13):** the 22 topics added to the recorder, plus GNSS and odometer. Bytes are the size of the last message; 0 is an empty message.
 
-`vehicle.profiles.active_user`, `departure.schedule.schedule` and `ota.user_schedule.ota_config` hold personal data (`PERSONAL_TOPICS`). Tools must not return their raw payloads.
+| RVM topic                                                                    | Messages | Bytes (last message) |
+| ---------------------------------------------------------------------------- | -------- | -------------------- |
+| `geofence.geofence_service.favoriteGeofences`                                | 1        | 47                   |
+| `security.access.immobilizer_state`                                          | 0        | -                    |
+| `security.access.passive_entry_debug`                                        | 1        | 4                    |
+| `security.access.vas_fault`                                                  | 1        | 4                    |
+| `security.access.btm`                                                        | 1        | 0                    |
+| `security.access.passive_entry`                                              | 1        | 2                    |
+| `navigation.navigation_service.trip_info`                                    | 1        | 0                    |
+| `navigation.navigation_service.trip_progress`                                | 1        | 73                   |
+| `device_table.vas_keyper.devices`                                            | 2        | 330                  |
+| `vehicle.network.state`                                                      | 2        | 98                   |
+| `vehicle.setting.network`                                                    | 1        | 158                  |
+| `gearguard_streaming.privacy.gearguard_streaming_in_vehicle_consent`         | 2        | 2                    |
+| `gearguard_streaming.privacy.gearguard_streaming_daily_limit`                | 1        | 8                    |
+| `user_passcodes.passcode_types.drive_auth`                                   | 2        | 0                    |
+| `vehicle_access.passive_entry.passive_entry`                                 | 0        | -                    |
+| `vehicle_access.state.passive_entry`                                         | 1        | 0                    |
+| `holiday_celebration.car_costume.holiday_celebration_enabled`                | 1        | 0                    |
+| `holiday_celebration.car_costume.settings`                                   | 1        | 16                   |
+| `holiday_celebration.car_costume.state`                                      | 1        | 8                    |
+| `holiday_celebration.mobile_vehicle_settings.halloween_celebration_settings` | 2        | 24                   |
+| `secure_file_transfer.pet_snapshot.secure_file`                              | 0        | -                    |
+| `charging.smart_charging.weighted_charging_forecast`                         | 0        | -                    |
+| `dynamics.vehicle.gnss`                                                      | 1        | 58                   |
+| `dynamics.vehicle.odometer`                                                  | 1        | 4                    |
 
-**Not recorded:** `geofence.geofence_service.favoriteGeofences` (place names and coordinates), `security.access.immobilizer_state`, `navigation.*`, `vehicle.network.state`, `vehicle.setting.network`. `device_table.vas_keyper.devices` carries key credential material. Do not subscribe or store it.
+Four topics sent nothing: `security.access.immobilizer_state`, `vehicle_access.passive_entry.passive_entry`, `secure_file_transfer.pet_snapshot.secure_file` and `charging.smart_charging.weighted_charging_forecast`. The recorder subscribes to them anyway.
 
 Command topics (never subscribe or send): `body.locks.lock`, `body.locks.unlock`, `body.closures.open`, `body.closures.close`, `charging.energy.start_charging`, `charging.energy.stop_charging`, `charging.energy.set_charge_limit`, `comfort.cabin.set_*`, `comfort.cabin.enable_preconditioning`, `comfort.cabin.disable_preconditioning`, `security.alarm.enable_panic`, `security.alarm.disable_panic`, `security.video_monitoring.start_live_streaming`, `security.video_monitoring.enable_video_monitoring`, `security.video_monitoring.disable_video_monitoring`, `c2v_navigation.trip_copilot.updated_trip`. `charging.energy.state` and `security.video_monitoring.state` are read topics.
 
