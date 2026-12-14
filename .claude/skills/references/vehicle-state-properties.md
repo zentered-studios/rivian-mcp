@@ -511,10 +511,50 @@ A row is stored when the payload differs from the last stored row and lies at le
 
 **Added 2026-12-13 (22):** `geofence.geofence_service.favoriteGeofences` (saved place names or street addresses), `security.access.{immobilizer_state,passive_entry_debug,vas_fault,btm,passive_entry}`, `navigation.navigation_service.{trip_info,trip_progress}` (destinations, routes and live position), `device_table.vas_keyper.devices` (every driver's keys, with credential material), `vehicle.network.state`, `vehicle.setting.network` (Wi-Fi name and MAC addresses), `gearguard_streaming.privacy.{gearguard_streaming_in_vehicle_consent,gearguard_streaming_daily_limit}`, `user_passcodes.passcode_types.drive_auth`, `vehicle_access.passive_entry.passive_entry`, `vehicle_access.state.passive_entry`, `holiday_celebration.car_costume.{holiday_celebration_enabled,settings,state}`, `holiday_celebration.mobile_vehicle_settings.halloween_celebration_settings`, `secure_file_transfer.pet_snapshot.secure_file`, `charging.smart_charging.weighted_charging_forecast`. Plus the 3 copied from the main subscription.
 
-**Decoding.** Tools decode at read time; there is no backfill. `worker/proto/` holds the 19 read protos from upstream (MIT). `npm run gen:topic-schemas` turns them into `worker/src/topic-schemas.ts`, a field table per topic. `worker/src/topic-decode.ts` walks `readFields` with it. Each sample gets two labeled outputs:
+**Decoding.** The topic tools decode `topic_samples` rows at read time. `worker/proto/` holds the 19 read protos from upstream (MIT). `npm run gen:topic-schemas` turns them into `worker/src/topic-schemas.ts`, a field table per topic. `worker/src/topic-decode.ts` walks `readFields` with it. Each sample gets labeled outputs:
 
 - `confirmed`: values checked against live payloads, with units in the key (`decodeTopic`, `decodeCharging`, `decodeGnss`, power, odometer), or null.
-- `fields`: every field under its upstream proto name. That is upstream meaning, not verified here. A field without a schema entry, or sent with another wire type, shows as `unknown_<n>`.
+- `fields`: every field under its upstream proto name, with the unit appended to the key, short enum labels and ISO UTC times (`worker/src/topic-present.ts`, units and notes in `worker/src/topic-meta.ts`). That is upstream meaning, not verified here. A field without a schema entry, or sent with another wire type, shows as `unknown_<n>`.
+- `field_notes`: each field upstream does not describe, or whose meaning is unconfirmed, by its path.
+- `upstream_fields`: the raw upstream decode, only with `include_payload`.
+
+**Metrics.** `worker/src/metrics.ts` decodes the 33 metrics below into the D1 `metrics` table: live after each new `topic_samples` row, and by an alarm backfill from `topic_samples` when `METRICS_VERSION` changes or a metric write fails. The metric `ts` is the topic row's `ts`, except for `parked_energy_distributions`: its rows sit at the start of their 10-minute bucket and hold the latest topic row in it. The charging metrics have no rows of their own; the `metric_values` view and the metric tools read them from `charge_samples`. `confirmed` means checked against a live payload; `upstream` means the field name and unit come from upstream only.
+
+| Metric                          | Unit  | Topic                                                    | Source    | Read from        |
+| ------------------------------- | ----- | -------------------------------------------------------- | --------- | ---------------- |
+| `range_km`                      | km    | `dynamics.vehicle.range`                                 | confirmed | `metrics`        |
+| `charging_power_kw`             | kW    | `charging.session.power`                                 | confirmed | `metrics`        |
+| `efficiency_wh_per_km`          | Wh/km | `dynamics.vehicle.efficiency`                            | confirmed | `metrics`        |
+| `vehicle_mass_kg`               | kg    | `dynamics.vehicle.mass_estimate`                         | confirmed | `metrics`        |
+| `tire_fl_bar`                   | bar   | `dynamics.tires.state`                                   | confirmed | `metrics`        |
+| `tire_fr_bar`                   | bar   | `dynamics.tires.state`                                   | confirmed | `metrics`        |
+| `tire_rl_bar`                   | bar   | `dynamics.tires.state`                                   | confirmed | `metrics`        |
+| `tire_rr_bar`                   | bar   | `dynamics.tires.state`                                   | confirmed | `metrics`        |
+| `cabin_c`                       | °C    | `comfort.cabin.cabin_temperatures`                       | confirmed | `metrics`        |
+| `cabin_setpoint_c`              | °C    | `comfort.cabin.cabin_temperatures`                       | confirmed | `metrics`        |
+| `outside_c`                     | °C    | `comfort.cabin.cabin_temperatures`                       | upstream  | `metrics`        |
+| `charge_limit_pct`              | %     | `charging.session.soc_slider`                            | confirmed | `metrics`        |
+| `usable_capacity_kwh`           | kWh   | `energy.high_voltage.battery_characteristics`            | confirmed | `metrics`        |
+| `max_capacity_kwh`              | kWh   | `energy.high_voltage.battery_characteristics`            | upstream  | `metrics`        |
+| `odometer_km`                   | km    | `dynamics.vehicle.odometer`                              | confirmed | `metrics`        |
+| `location`                      | -     | `dynamics.vehicle.location`                              | confirmed | `metrics`        |
+| `gear`                          | -     | `dynamics.vehicle.gear`                                  | confirmed | `metrics`        |
+| `parked_24h_kwh`                | kWh   | `energy_edge_compute.graphs.parked_energy_distributions` | confirmed | `metrics`        |
+| `parked_24h_thermal_kwh`        | kWh   | `energy_edge_compute.graphs.parked_energy_distributions` | confirmed | `metrics`        |
+| `parked_24h_outlets_kwh`        | kWh   | `energy_edge_compute.graphs.parked_energy_distributions` | confirmed | `metrics`        |
+| `parked_24h_system_kwh`         | kWh   | `energy_edge_compute.graphs.parked_energy_distributions` | confirmed | `metrics`        |
+| `parked_24h_gear_guard_kwh`     | kWh   | `energy_edge_compute.graphs.parked_energy_distributions` | upstream  | `metrics`        |
+| `parked_session_kwh`            | kWh   | `energy_edge_compute.graphs.parked_energy_distributions` | confirmed | `metrics`        |
+| `parked_session_thermal_kwh`    | kWh   | `energy_edge_compute.graphs.parked_energy_distributions` | confirmed | `metrics`        |
+| `parked_session_outlets_kwh`    | kWh   | `energy_edge_compute.graphs.parked_energy_distributions` | confirmed | `metrics`        |
+| `parked_session_system_kwh`     | kWh   | `energy_edge_compute.graphs.parked_energy_distributions` | confirmed | `metrics`        |
+| `parked_session_gear_guard_kwh` | kWh   | `energy_edge_compute.graphs.parked_energy_distributions` | upstream  | `metrics`        |
+| `parked_session_min`            | min   | `energy_edge_compute.graphs.parked_energy_distributions` | upstream  | `metrics`        |
+| `soc_pct`                       | %     | `energy.high_voltage.battery_state`                      | confirmed | `charge_samples` |
+| `pack_capacity_kwh`             | kWh   | `energy.high_voltage.battery_state`                      | confirmed | `charge_samples` |
+| `charge_session_kwh`            | kWh   | `energy_edge_compute.graphs.charge_session_breakdown`    | confirmed | `charge_samples` |
+| `minutes_to_charge_limit`       | min   | `charging.session.time_estimation`                       | confirmed | `charge_samples` |
+| `charging_state`                | -     | `charging.session.status`                                | confirmed | `charge_samples` |
 
 Key credential bytes in `device_table.vas_keyper.devices` (fields named `credential`, `spake`, `salt`, and `SignedCloud.payload`) show as `"<N bytes>"` unless a tool call sets `include_payload`. Varints above 2^53 keep their exact digits as a string.
 
