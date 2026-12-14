@@ -71,7 +71,7 @@ export interface ChargeSessionView {
   socEndPct: number
   energyKwh: number
   avgKw: number
-  /** Highest reported charging power. The field number is not confirmed live. */
+  /** Highest charging power in the session, from charging.session.power or the breakdown. */
   peakKw: number | null
   soc: Series
   power: Series
@@ -153,7 +153,10 @@ export interface StatusView {
   charging: {
     state: ChargeState | null
     minutesToFull: number | null
-    /** Last recorded charging power in the past few minutes. The field number is not confirmed. */
+    /**
+     * Charging power of the charge in progress, from charging.session.power (confirmed live),
+     * else the session breakdown of the past few minutes.
+     */
     powerKw: number | null
     disabled: boolean
   }
@@ -167,6 +170,24 @@ export interface StatusView {
   /** Only closures this vehicle reports. */
   closures: ClosureStatus[]
   tires: Record<Corner, TireStatus>
+  /**
+   * Latest recorded pressures (dynamics.tires.state). Shown with their time; the validity field
+   * is unconfirmed, so it does not hide a value.
+   */
+  tirePressuresBar: Record<Corner, number | null>
+  tirePressuresAt: number | null
+  /**
+   * Latest recorded energy use. Thermal, system and outlets split the last 24 hours. Efficiency
+   * is the rolling value the vehicle applies to parked ranges, not a per-drive figure.
+   */
+  energy: {
+    efficiencyWhPerKm: number | null
+    parked24hKwh: number | null
+    parkedSessionKwh: number | null
+    thermalKwh: number | null
+    systemKwh: number | null
+    outletsKwh: number | null
+  } | null
   gearGuardLocked: boolean | null
   cabin: {
     tempC: number | null

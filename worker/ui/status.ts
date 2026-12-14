@@ -43,7 +43,12 @@ export function statusScreen(view: StatusView, ctx: Ctx): HTMLElement {
     'article',
     { class: 'card dash' },
     header(v.name ?? model, sub, ctx, { badge: ACTIVITY[view.activity], controls: refresh }),
-    h('div', { class: 'hero' }, h('div', { class: 'car-wrap' }, carDiagram(view)), lockPanel(view)),
+    h(
+      'div',
+      { class: 'hero' },
+      h('div', { class: 'car-wrap' }, carDiagram(view)),
+      lockPanel(view, fmt),
+    ),
     h('div', { class: 'tiles' }, ...tiles(view, fmt)),
     attention(view),
     h(
@@ -75,7 +80,22 @@ export function lockClass(view: StatusView): 'unknown' | 'locked' | 'unlocked' {
   return view.locked ? 'locked' : 'unlocked'
 }
 
-function lockPanel(view: StatusView): HTMLElement {
+const PSI_PER_BAR = 14.5038
+
+/** Recorded pressures per tire, in bar, or psi for imperial units. Null without any. */
+function tirePressures(view: StatusView, fmt: Formatter): string | null {
+  const known = CORNERS.filter(([c]) => view.tirePressuresBar[c] !== null)
+  if (known.length === 0) return null
+  const imperial = fmt.units === 'imperial'
+  const values = known.map(([c]) => {
+    const bar = view.tirePressuresBar[c] as number
+    const abbr = c.toUpperCase()
+    return `${abbr} ${imperial ? fmt.number(bar * PSI_PER_BAR, 0) : fmt.number(bar, 2)}`
+  })
+  return `${values.join(' · ')} ${imperial ? 'psi' : 'bar'}`
+}
+
+function lockPanel(view: StatusView, fmt: Formatter): HTMLElement {
   const unlocked = [
     ...CORNERS.filter(([c]) => view.doors[c].locked === false).map(([, n]) => `${n} door`),
     ...view.closures.filter((c) => c.locked === false).map((c) => c.label.toLowerCase()),
@@ -161,6 +181,11 @@ function lockPanel(view: StatusView): HTMLElement {
             ? 'closed'
             : 'neutral',
     ])
+  }
+  const pressures = tirePressures(view, fmt)
+  if (pressures) {
+    const when = view.tirePressuresAt === null ? '' : `, ${ago(view.tirePressuresAt, view.at)}`
+    rows.push([`Pressure${when}`, pressures, 'neutral'])
   }
   if (view.gearGuardLocked !== null) {
     rows.push(['Gear Guard', view.gearGuardLocked ? 'On' : 'Off', 'neutral'])
@@ -257,6 +282,28 @@ function tiles(view: StatusView, fmt: Formatter): HTMLElement[] {
           cabin.setpointC !== null ? `Set to ${temperature(cabin.setpointC, fmt).join('')}` : null,
           cabin.petMode ? 'Pet mode' : null,
           cabin.defrost ? 'Defrost' : null,
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      ),
+    )
+  }
+
+  const e = view.energy
+  if (e && (e.parked24hKwh !== null || e.parkedSessionKwh !== null)) {
+    const kwh = (x: number | null, label: string) =>
+      x === null ? null : `${label} ${fmt.number(x, 1)} kWh`
+    out.push(
+      tile(
+        'Parked energy',
+        e.parked24hKwh === null ? ['-', ''] : [fmt.number(e.parked24hKwh, 1), 'kWh'],
+        [
+          e.parked24hKwh === null ? null : 'Last 24 h',
+          kwh(e.thermalKwh, 'thermal'),
+          kwh(e.systemKwh, 'system'),
+          e.outletsKwh ? kwh(e.outletsKwh, 'outlets') : null,
+          kwh(e.parkedSessionKwh, 'this stop'),
+          e.efficiencyWhPerKm ? fmt.efficiency(1000 / e.efficiencyWhPerKm).join(' ') : null,
         ]
           .filter(Boolean)
           .join(' · '),

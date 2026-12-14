@@ -8,8 +8,10 @@ import {
   BREAKDOWN_SQL,
   DAILY_CAPACITY_SQL,
   DRIVE_WINDOW_SAMPLES_SQL,
+  LATEST_METRICS_SQL,
   PARKED_DRIVES_SQL,
   RANGE_POINTS_SQL,
+  SESSION_POWER_SQL,
   STATE_EVENTS_SQL,
   STATS_POINTS_SQL,
 } from '../src/queries.ts'
@@ -289,4 +291,39 @@ test('metric_daily gives count, min, max and avg per vehicle, metric and UTC day
     { metric: 'range_km', day: '2026-12-14', n: 1, min: 320, max: 320, avg: 320 },
     { metric: 'soc_pct', day: '2026-12-13', n: 1, min: 50, max: 50, avg: 50 },
   ])
+})
+
+test('latest metrics give the newest row of each metric asked for', () => {
+  const d = db()
+  const row = d.prepare('INSERT INTO metrics VALUES (?, ?, ?, ?, ?)')
+  row.run('v1', 'range_km', 1_000, 300, null)
+  row.run('v1', 'range_km', 2_000, 290, null)
+  row.run('v2', 'range_km', 3_000, 100, null)
+  row.run('v1', 'tire_fl_bar', 1_500, 3.1, null)
+  row.run('v1', 'gear', 2_500, null, 'park')
+  const rows = d
+    .prepare(`${LATEST_METRICS_SQL} ORDER BY m.metric`)
+    .all('v1', JSON.stringify(['range_km', 'tire_fl_bar', 'tire_fr_bar']))
+    .map((r) => ({ ...r }))
+  assert.deepEqual(rows, [
+    { metric: 'range_km', ts: 2_000, value: 290, label: null },
+    { metric: 'tire_fl_bar', ts: 1_500, value: 3.1, label: null },
+  ])
+})
+
+test('session power counts only rows since the last status that is not charging', () => {
+  const d = db()
+  const power = d.prepare("INSERT INTO metrics VALUES ('v1', 'charging_power_kw', ?, ?, NULL)")
+  const power1 = () => d.prepare(SESSION_POWER_SQL).get('v1')
+  power.run(1_000, 7.2)
+  assert.deepEqual({ ...power1() }, { ts: 1_000, value: 7.2 }, 'no status row yet')
+  chargeRow(d, 2_000, 'charging.session.status', { displayStatus: 4 })
+  assert.equal(power1(), undefined, 'the charge ended after the last power row')
+  chargeRow(d, 3_000, 'charging.session.status', { displayStatus: 3 })
+  power.run(3_500, 1.4)
+  power.run(4_000, 1.5)
+  assert.deepEqual({ ...power1() }, { ts: 4_000, value: 1.5 })
+  // A status row without a charging state does not end the session.
+  chargeRow(d, 5_000, 'charging.session.status', { plugConnectionStatus: 2 })
+  assert.deepEqual({ ...power1() }, { ts: 4_000, value: 1.5 })
 })

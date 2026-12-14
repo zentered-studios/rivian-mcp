@@ -35,7 +35,12 @@ import {
 } from './mcp.ts'
 import { RVM_BATTERY, RVM_CHARGE_BREAKDOWN } from './parallax.ts'
 import { chargingPowerKw } from './parked.ts'
-import { DAILY_CAPACITY_SQL, STATS_POINTS_SQL } from './queries.ts'
+import {
+  DAILY_CAPACITY_SQL,
+  LATEST_METRICS_SQL,
+  SESSION_POWER_SQL,
+  STATS_POINTS_SQL,
+} from './queries.ts'
 import {
   chargeSessions,
   downsample,
@@ -49,7 +54,13 @@ import {
   round,
   SESSION_GAP_MS,
 } from './stats.ts'
-import { buildStatus, describeStatus, type ParallaxBattery, STATUS_PROPERTIES } from './status.ts'
+import {
+  buildStatus,
+  describeStatus,
+  recordedStatus,
+  STATUS_METRICS,
+  STATUS_PROPERTIES,
+} from './status.ts'
 
 export const APP_URI = 'ui://rivian-mcp/app.html'
 /** Tile servers the map loads images from. */
@@ -61,9 +72,7 @@ const MAX_SERIES_POINTS = 300
 const STATS_POINT_BUCKET_MS = 15_000
 /** Charging reads every battery sample of the period, so it takes a shorter range than stats. */
 const MAX_CHARGING_DAYS = 90
-/** A recorded battery sample older than this does not tell the range unit. */
-const RANGE_SAMPLE_MAX_AGE_MS = 6 * 3_600_000
-/** A recorded charging power older than this is not the current power. */
+/** A recorded breakdown power older than this is not the current power. */
 const POWER_SAMPLE_MAX_AGE_MS = 5 * 60_000
 
 const ui = { ui: { resourceUri: APP_URI } }
@@ -104,6 +113,7 @@ export function registerApps(server: McpServer, env: Env): void {
         'Show the vehicle status right now as an interactive dashboard in the host: a drawing of the',
         'vehicle with doors, closures, windows and tires, lock state, battery, range, charging,',
         'cabin temperature, location, software update status and anything that needs attention.',
+        'Adds recorded tire pressures and parked energy use from the recorder when it has them.',
         'Use it for "Rivian status", "is my car locked", "how charged is it" or "is there an',
         'update". For the same facts as plain text use rivian_get_vehicle_state. Takes no',
         'arguments; also returns a text summary and structured data for hosts without app support.',
@@ -245,13 +255,22 @@ async function statusView(env: Env): Promise<StatusView> {
       .first<{ data: string }>()
     return row ? (JSON.parse(row.data) as Record<string, number | undefined>) : null
   }
+  const metrics = async () => {
+    const { results } = await env.DB.prepare(LATEST_METRICS_SQL)
+      .bind(vehicle.id, JSON.stringify(STATUS_METRICS))
+      .all<{ metric: string; ts: number; value: number | null }>()
+    return results
+  }
+  const sessionPower = () =>
+    env.DB.prepare(SESSION_POWER_SQL).bind(vehicle.id).first<{ ts: number; value: number }>()
   // Only the vehicle state is required; every other source only adds detail.
-  const [state, ota, settings, status, battery, power] = await Promise.all([
+  const [state, ota, settings, status, rows, power, breakdown] = await Promise.all([
     rivian.getVehicleState(session, vehicle.id, STATUS_PROPERTIES),
     rivian.getOTAUpdateDetails(session, vehicle.id).catch(() => null),
     rivian.getUserSettings(session).catch(() => null),
     rec.status().catch(() => null),
-    latest(RVM_BATTERY, RANGE_SAMPLE_MAX_AGE_MS).catch(() => null),
+    metrics().catch(() => []),
+    sessionPower().catch(() => null),
     latest(RVM_CHARGE_BREAKDOWN, POWER_SAMPLE_MAX_AGE_MS).catch(() => null),
   ])
   const loc = state.gnssLocation
@@ -262,10 +281,7 @@ async function statusView(env: Env): Promise<StatusView> {
       .then((found) => found.get(geocodeKey(lat, lon))?.label ?? null)
       .catch(() => null)
   }
-  const parallaxBattery: ParallaxBattery | null =
-    battery?.socPct !== undefined && battery.rangeKm !== undefined
-      ? { socPct: battery.socPct, rangeKm: battery.rangeKm }
-      : null
+  const recorded = recordedStatus(rows, at, status?.loggedIn === true && status.stale === false)
   const drive = status?.openDrives.find((d) => d.vehicleId === vehicle.id)
   return buildStatus({
     at,
@@ -273,8 +289,9 @@ async function statusView(env: Env): Promise<StatusView> {
     state,
     ota,
     settings,
-    parallaxBattery,
-    powerKw: power?.powerKw ?? null,
+    ...recorded,
+    // charging.session.power first; the breakdown keeps its last power after a charge stops.
+    powerKw: power?.value ?? breakdown?.powerKw ?? null,
     drive: drive ? { startedAt: drive.startedAt, distanceM: Math.round(drive.distanceM) } : null,
     place,
   })

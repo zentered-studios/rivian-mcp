@@ -154,3 +154,19 @@ export function chargeMetricBoundsSql(jsonPaths: string[]): string {
   (SELECT ts ${rows} ORDER BY ts DESC LIMIT 1) AS last_ts,
   (SELECT ${value} ${rows} ORDER BY ts DESC LIMIT 1) AS value, NULL AS label`
 }
+
+/** Binds: vehicle, JSON array of metric names. The latest row of each metric that has one. */
+export const LATEST_METRICS_SQL = `SELECT m.metric, m.ts, m.value, m.label FROM json_each(?2) j
+JOIN metrics m ON m.vehicle_id = ?1 AND m.metric = j.value
+  AND m.ts = (SELECT MAX(ts) FROM metrics WHERE vehicle_id = ?1 AND metric = j.value)`
+
+/**
+ * Binds: vehicle. The latest charging_power_kw row at or after the last charging.session.status
+ * row that is not CHARGING_ACTIVE (3), so only power from the charge in progress counts.
+ * charging.session.power sends on change only: a charge that resumes at the same kW sends none.
+ */
+export const SESSION_POWER_SQL = `SELECT ts, value FROM metrics
+WHERE vehicle_id = ?1 AND metric = 'charging_power_kw'
+  AND ts >= COALESCE((SELECT MAX(ts) FROM charge_samples WHERE vehicle_id = ?1
+    AND rvm = 'charging.session.status' AND json_extract(data, '$.displayStatus') <> 3), 0)
+ORDER BY ts DESC LIMIT 1`
