@@ -669,6 +669,15 @@ export function lockRecordingText(r: RecorderStatus['lockRecording']): string {
   return `off, GPS only until the recorder restarts${r.detail ? `. ${r.detail}` : ''}`
 }
 
+/** The extra topics line of recorder_status. */
+export function extraTopicsText(t: RecorderStatus['extraTopics']): string {
+  const parts = [`${t.subscribed} subscribed`]
+  if (t.rejected.length) parts.push(`rejected: ${t.rejected.join(', ')}`)
+  if (t.failed.length) parts.push(`failed on this connection: ${t.failed.join(', ')}`)
+  if (t.throttled.length) parts.push(`over budget: ${t.throttled.join(', ')}`)
+  return parts.join(', ')
+}
+
 /** A duration for status text: minutes under 90 min, hours under 48 h, then days. */
 export function age(ms: number): string {
   const minutes = Math.max(0, Math.round(ms / 60_000))
@@ -702,6 +711,7 @@ export function describeRecorder(s: RecorderStatus, now: number): string {
       return `${name}: lock ${v.lock ?? 'unknown since restart'}, power ${v.power ?? 'unknown since restart'}`
     }),
     `Lock recording: ${lockRecordingText(s.lockRecording)}`,
+    `Extra topics: ${extraTopicsText(s.extraTopics)}`,
   ]
   if (s.lastError) {
     lines.push(`Last error: ${s.lastError}${s.lastErrorAt ? ` (${iso(s.lastErrorAt)})` : ''}`)

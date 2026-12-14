@@ -462,7 +462,7 @@ Upstream also lists `closureChargePortDoorNextAction` and `chargingTimeEstimatio
 | -------------------------------------------------------- | ----- | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `dynamics.vehicle.gnss`                                  | 59    | 1 d, 2 d, 3 d, 5 f, 6 f, 7 f, 8 f, 9 f, 10 varint              | 1 lat, 2 long, 3 altitude m, 4 speed m/s, 5 bearing deg, 6 horizontal error m, 7 vertical error m, 8 speed error m/s, 9 bearing error deg, 10 time (Unix ms, Unix s or GPS ms by vehicle; upstream adds `315964800000 - 18000` to GPS ms) |
 | `dynamics.vehicle.odometer`                              | 4     | 1 varint = `59059`                                             | km; matches `vehicleMileage` 59059421 m                                                                                                                                                                                                   |
-| `dynamics.tires.state`                                   | 98    | 1 varint, 2 × 4 nested (22 bytes each)                         | 1 TPMS monitor status; per tire: 1 position (1 FL..4 RR), 2 status (1 normal, 2 hard, 3 soft, 4 puncture), 3 pressure bar (d), 4 validity (0 valid), 5 epoch ms (upstream)                                                                |
+| `dynamics.tires.state`                                   | 98    | 1 varint, 2 × 4 nested (22 bytes each)                         | 1 TPMS monitor status; per tire: 1 position (1 FL..4 RR), 2 status (1 normal, 2 hard, 3 soft, 4 puncture), 3 pressure bar (d), 4 validity (unconfirmed: 1 on fresh data), 5 epoch ms (upstream)                                           |
 | `vehicle.power.state`                                    | 2     | 1 varint = `3`                                                 | 1 sleep, 2 standby, 3 ready, 4 go; matches `powerState` `"ready"`                                                                                                                                                                         |
 | `navigation.navigation_service.trip_info`                | 0     | empty                                                          | no active navigation                                                                                                                                                                                                                      |
 | `navigation.navigation_service.trip_progress`            | 73    | 1 bytes, 2 bytes, 4 d = 57, 5 d = 9, 6 bytes                   | 1 next-stop ETA, 2 destination ETA, 4 leg meters left, 5 leg seconds left, 6 GPS fix; stale after navigation ends (upstream)                                                                                                              |
@@ -495,23 +495,32 @@ Rows marked "(upstream)" take their meaning from the proto files in `bretterer/r
 - `energy.high_voltage.battery_state` nested field 3 does not exist: none of 10,337 stored payloads had it. The nested message is two doubles (18 bytes); the trailing bytes are an empty outer field 3.
 - Charging state values seen in `charging.session.status` field 2: 1 ready, 2 connecting, 3 active, 4 complete, 5 scheduled, 6 vehicle error, 8 user stopped, 17 waiting on charger, 18 charger not ready. Upstream lists 1-25. Field 1 was 1 (disconnected) or 2 (connected).
 
-### Parallax topics not yet subscribed
+### Parallax topics recorded in `topic_samples`
 
-Upstream decodes these read topics too. None has been subscribed from this project. Each needs a live check before the recorder uses it:
+The Worker recorder subscribes to 46 more read topics (`worker/src/topics.ts`), one `ParallaxMessages` subscription per topic with id `px:<rvm>:<vehicleId>`. It stores each change raw in the D1 table `topic_samples` (`payload`, base64) and decodes only the live-confirmed fields below into `data`. Upstream meanings come from `bretterer/rivian-python-client`.
 
-- `charging.session.power`: 1 kW (float), about every 5 seconds while charging, empty otherwise. Not resent as 0 when a charge completes, so gate it on `charging.session.status`. It fills the gap left by `getLiveSessionHistory`, which returns nulls during a charge.
-- `charging.energy.state`: 4 kW (same as above), plus charging and charger states when the plug state changes.
-- `dynamics.vehicle.range`: 1 distance to empty km, 2 threshold, 3 cold impact.
-- `dynamics.vehicle.efficiency`: 1 Wh/km, 3 history of the last 10 values.
-- `dynamics.vehicle.mass_estimate`: 1 kg.
-- `dynamics.vehicle.gear`, `dynamics.vehicle.drive_mode`, `dynamics.vehicle.location` (1 unknown, 2 home, 3 work), `dynamics.brakes.fluid_level`.
-- `energy.low_voltage.battery_state`: 1 health (1 normal, 2 low).
-- `comfort.cabin.hvac_settings_status`, `climate_hold_status`, `pet_mode_status`, `seat_conditioning_status`, `cabin_ventilation_setting`, `comfort.user_modes.state`.
-- `body.windows.states`, `body.trailer.state`, `body.wipers.fluid_level`.
-- `vehicle.profiles.active_user`, `vehicle.wheels.vehicle_wheels` (tire odometer m), `ota.deployment.state`, `ota.user_schedule.ota_config`, `departure.schedule.schedule`, `geofence.geofence_service.favoriteGeofences`, `security.alarm.state`, `security.video_monitoring.state`, `security.access.immobilizer_state`, `parallax.wakeup.heartbeat`.
-- `device_table.vas_keyper.devices` carries key credential material. Do not subscribe or store it.
+**Live values, 2026-12-13 (2025 R1S, 2026.41.0, parked at home, charging at 1.4 kW):**
 
-Command topics (never subscribe or send): `body.locks.lock`, `body.locks.unlock`, `body.closures.open`, `body.closures.close`, `charging.energy.*`, `comfort.cabin.set_*`, `comfort.cabin.enable_preconditioning`, `comfort.cabin.disable_preconditioning`, `security.alarm.*_panic`, `security.video_monitoring.*`, `c2v_navigation.trip_copilot.updated_trip`.
+- `dynamics.vehicle.range` field 1: 355 km distance to empty. Upstream: 2 threshold, 3 cold impact.
+- `dynamics.vehicle.efficiency` field 1: 237 Wh/km. Field 3 is a history of the last 10 values (upstream).
+- `dynamics.vehicle.mass_estimate` field 1: 3160 kg.
+- `dynamics.vehicle.location` field 1: 2, home (1 unknown, 2 home, 3 work).
+- `dynamics.vehicle.gear` field 1: 1, park.
+- `comfort.cabin.cabin_temperatures` fields 3 and 4: 13 °C interior, 24 °C setpoint.
+- `dynamics.tires.state` nested field 2, pressure field 3: 3.15, 3.2, 3.17 and 3.2 bar. Validity field 4 read 1 on fresh data, and upstream calls 1 invalid, so its meaning is unconfirmed and it is not decoded.
+- `charging.session.power` field 1: 1.4 kW (float). Live it sent one message in 60 s at a steady 1.4 kW, so it sends on change. Not resent as 0 when a charge completes, so gate it on `charging.session.status`.
+- `charging.session.soc_slider` field 1: 70, the charge limit %.
+- `energy_edge_compute.graphs.charge_session_breakdown` field 7: 740 minutes left; field 10: 4 km/h range rate.
+
+**Silent live (no message after subscribe, 2026-12-13):** `charging.smart_charging.settings`, `charging.smart_charging.smart_charging_info`, `body.windows.states`, `security.access.immobilizer_state`.
+
+**Recorded topics:** `charging.session.{power,notification,remote_command,soc_slider,trip_target}`, `charging.energy.state` (4 kW, plus charging and charger states when the plug state changes), `charging.schedule.time_window`, `charging.smart_charging.{settings,smart_charging_info}`, `dynamics.vehicle.{range,efficiency,mass_estimate,gear,drive_mode,location}`, `dynamics.brakes.fluid_level`, `dynamics.tires.state`, `energy.low_voltage.battery_state` (1 health: 1 normal, 2 low), `energy.high_voltage.battery_characteristics`, `energy_edge_compute.graphs.{charging_graph_global,parked_energy_distributions,cold_weather_soc}`, `comfort.cabin.{cabin_temperatures,hvac_settings_status,climate_hold_status,climate_hold_setting,pet_mode_status,seat_conditioning_status,cabin_ventilation_setting,cabin_preconditioning_status,defrost_defog_status}`, `comfort.user_modes.state`, `body.{trailer.state,wipers.fluid_level,closures.states,locks.states,windows.states}`, `vehicle.profiles.active_user`, `vehicle.wheels.vehicle_wheels` (tire odometer m), `ota.{deployment.state,user_schedule.ota_config,ota_state.vehicle_ota_state}`, `departure.schedule.schedule`, `security.{alarm.state,video_monitoring.state}`, `parallax.wakeup.heartbeat`.
+
+`vehicle.profiles.active_user`, `departure.schedule.schedule` and `ota.user_schedule.ota_config` hold personal data (`PERSONAL_TOPICS`). Tools must not return their raw payloads.
+
+**Not recorded:** `geofence.geofence_service.favoriteGeofences` (place names and coordinates), `security.access.immobilizer_state`, `navigation.*`, `vehicle.network.state`, `vehicle.setting.network`. `device_table.vas_keyper.devices` carries key credential material. Do not subscribe or store it.
+
+Command topics (never subscribe or send): `body.locks.lock`, `body.locks.unlock`, `body.closures.open`, `body.closures.close`, `charging.energy.start_charging`, `charging.energy.stop_charging`, `charging.energy.set_charge_limit`, `comfort.cabin.set_*`, `comfort.cabin.enable_preconditioning`, `comfort.cabin.disable_preconditioning`, `security.alarm.enable_panic`, `security.alarm.disable_panic`, `security.video_monitoring.start_live_streaming`, `security.video_monitoring.enable_video_monitoring`, `security.video_monitoring.disable_video_monitoring`, `c2v_navigation.trip_copilot.updated_trip`. `charging.energy.state` and `security.video_monitoring.state` are read topics.
 
 **`energy.high_voltage.battery_state` field 2 is pack capacity, not stored energy.** It reads about 139 kWh at any charge level in recorded data. The recorder stores it in `charge_samples.data` under the key `packEnergyKwh`; the key stays for existing rows, and code reads it as `packCapacityKwh`. `stats.ts` multiplies an SoC change by it to get energy.
 

@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { afterEach, mock, test } from 'node:test'
 import { emptySession, type Session } from '../../src/rivian-api.ts'
+import { RVMS } from '../src/parallax.ts'
+import { TOPIC_RVMS } from '../src/topics.ts'
 import {
   VEHICLE_STATE_LOCK_SUBSCRIPTION,
   VEHICLE_STATE_SUBSCRIPTION,
@@ -1037,4 +1039,238 @@ test('a sign-in stores when the session was accepted', async () => {
   at(5_000)
   await t.internals.activate({ ...emptySession(), userSessionToken: 'fresh' }, 'owner@example.com')
   assert.equal((await t.recorder.status()).sessionAt, 5_000)
+})
+
+const RANGE = 'dynamics.vehicle.range'
+const RANGE_ID = `px:${RANGE}:v`
+const POWER_KW = 'charging.session.power'
+/** One message on a per-topic subscription. */
+const topic = (t: Awaited<ReturnType<typeof setup>>, rvm: string, payload: string, ts: number) =>
+  t.send({
+    id: `px:${rvm}:v`,
+    type: 'next',
+    payload: { data: { parallaxMessages: { payload, timestamp: String(ts), rvm } } },
+  })
+const topicRows = (sqlite: DatabaseSync) =>
+  sqlite
+    .prepare('SELECT vehicle_id, rvm, ts, payload, data FROM topic_samples ORDER BY rvm, ts')
+    .all()
+    .map((r) => ({ ...r }))
+
+test('connection_ack keeps the main parallax subscribe and adds one subscribe per topic', async () => {
+  const t = await setup()
+  await t.send({ type: 'connection_ack' })
+  const sent = t.sent as unknown as {
+    id: string
+    type: string
+    payload: { operationName: string; query: string; variables: object }
+  }[]
+  assert.deepEqual(
+    sent.find((m) => m.id === 'v'),
+    {
+      id: 'v',
+      type: 'subscribe',
+      payload: {
+        operationName: 'ParallaxMessages',
+        query: `subscription ParallaxMessages($vehicleId: String!, $rvms: [String!]) {
+  parallaxMessages(vehicleId: $vehicleId, rvms: $rvms) { payload timestamp rvm }
+}`,
+        variables: { vehicleId: 'v', rvms: RVMS },
+      },
+    },
+  )
+  const main = sent.find((m) => m.id === 'v')?.payload.query
+  const topics = sent.filter((m) => m.id.startsWith('px:'))
+  assert.equal(topics.length, TOPIC_RVMS.length)
+  assert.deepEqual(
+    topics.map((m) => m.id),
+    TOPIC_RVMS.map((rvm) => `px:${rvm}:v`),
+  )
+  for (const [i, m] of topics.entries()) {
+    assert.equal(m.type, 'subscribe')
+    assert.equal(m.payload.query, main)
+    assert.deepEqual(m.payload.variables, { vehicleId: 'v', rvms: [TOPIC_RVMS[i]] })
+  }
+  assert.equal((await t.recorder.status()).extraTopics.subscribed, 46)
+})
+
+test('a topic message writes one row with the raw payload and decoded data', async () => {
+  const t = await setup()
+  at(50_000)
+  await topic(t, RANGE, 'COMCEAEYAQ==', 1_000)
+  await topic(t, 'security.alarm.state', 'CAE=', 1_000)
+  await topic(t, 'comfort.cabin.pet_mode_status', '', 1_000)
+  assert.deepEqual(topicRows(t.sqlite), [
+    {
+      vehicle_id: 'v',
+      rvm: 'comfort.cabin.pet_mode_status',
+      ts: 1_000,
+      payload: '',
+      data: null,
+    },
+    {
+      vehicle_id: 'v',
+      rvm: RANGE,
+      ts: 1_000,
+      payload: 'COMCEAEYAQ==',
+      data: '{"rangeKm":355}',
+    },
+    { vehicle_id: 'v', rvm: 'security.alarm.state', ts: 1_000, payload: 'CAE=', data: null },
+  ])
+  assert.equal((await t.recorder.status()).lastMessageAt, 50_000)
+})
+
+test('a replayed topic message adds no row, also after an eviction', async () => {
+  const t = await setup()
+  await topic(t, RANGE, 'COMCEAEYAQ==', 1_000)
+  await topic(t, RANGE, 'COMCEAEYAQ==', 1_000)
+  const restarted = new Recorder(t.ctx as never, t.env as never) as unknown as Internals
+  const socket = { send() {} }
+  restarted.ws = socket
+  await restarted.onMessage(
+    socket,
+    [VEHICLE],
+    JSON.stringify({
+      id: RANGE_ID,
+      type: 'next',
+      payload: {
+        data: { parallaxMessages: { payload: 'COMCEAEYAQ==', timestamp: 1_000, rvm: RANGE } },
+      },
+    }),
+  )
+  assert.equal(topicRows(t.sqlite).length, 1)
+})
+
+test('an unchanged topic payload with a newer timestamp adds no row', async () => {
+  const t = await setup()
+  await topic(t, 'security.alarm.state', 'CAE=', 1_000)
+  await topic(t, 'security.alarm.state', 'CAE=', 2_000)
+  await topic(t, 'security.alarm.state', 'CAI=', 3_000)
+  assert.deepEqual(
+    topicRows(t.sqlite).map((r) => [r.ts, r.payload]),
+    [
+      [1_000, 'CAE='],
+      [3_000, 'CAI='],
+    ],
+  )
+})
+
+test('a change inside the topic interval is held back and written by the alarm', async () => {
+  const t = await setup()
+  at(1_000_000)
+  await topic(t, POWER_KW, 'DTMzsz8=', 1_000_000)
+  // 1.5 kW ten seconds later: inside the 60 s interval.
+  await topic(t, POWER_KW, 'DQAAwD8=', 1_010_000)
+  assert.equal(topicRows(t.sqlite).length, 1)
+  mock.restoreAll()
+  at(1_030_000)
+  await t.internals.alarm()
+  assert.equal(topicRows(t.sqlite).length, 1, 'not before the interval passed')
+  mock.restoreAll()
+  at(1_061_000)
+  await t.internals.alarm()
+  assert.deepEqual(
+    topicRows(t.sqlite).map((r) => [r.ts, r.data]),
+    [
+      [1_000_000, '{"powerKw":1.4}'],
+      [1_010_000, '{"powerKw":1.5}'],
+    ],
+  )
+  await t.internals.alarm()
+  assert.equal(topicRows(t.sqlite).length, 2, 'written once')
+})
+
+const TOPIC_MISSING = [
+  {
+    message: 'Unknown rvm "body.windows.states".',
+    extensions: { code: 'GRAPHQL_VALIDATION_FAILED' },
+  },
+]
+
+test('a rejected topic is not asked again and the main recording goes on', async () => {
+  const t = await setup()
+  await t.send({ type: 'connection_ack' })
+  await t.send({ id: 'px:body.windows.states:v', type: 'error', payload: TOPIC_MISSING })
+  const status = await t.recorder.status()
+  assert.deepEqual(status.extraTopics.rejected, ['body.windows.states'])
+  assert.equal(status.extraTopics.subscribed, 45)
+  assert.equal(status.lastError, null, 'topic failures do not overwrite lastError')
+  t.sent.length = 0
+  await t.send({ type: 'connection_ack' })
+  const ids = t.sent.map((m) => m.id)
+  assert.ok(!ids.includes('px:body.windows.states:v'))
+  assert.equal(ids.filter((id) => id?.startsWith('px:')).length, 45)
+  assert.ok(ids.includes('v') && ids.includes('state:v'))
+
+  await openDrive(t, 1_000, 6_000)
+  assert.equal(t.internals.states.get('v')?.drive?.id, 'v-6000')
+  await t.send({
+    id: 'v',
+    type: 'next',
+    payload: {
+      data: {
+        parallaxMessages: { payload: 'CAIQAxgB', timestamp: 7_000, rvm: 'charging.session.status' },
+      },
+    },
+  })
+  assert.equal(t.sqlite.prepare('SELECT COUNT(*) AS n FROM charge_samples').get()?.n, 1)
+})
+
+test('a topic update with errors and no data ends that operation and retries next connection', async () => {
+  const t = await setup()
+  await t.send({ type: 'connection_ack' })
+  await t.send({ id: RANGE_ID, type: 'next', payload: { errors: TRANSIENT, data: null } })
+  assert.deepEqual(
+    t.sent.filter((m) => m.id === RANGE_ID).map((m) => m.type),
+    ['subscribe', 'complete'],
+  )
+  const status = await t.recorder.status()
+  assert.deepEqual(status.extraTopics.failed, [RANGE])
+  assert.deepEqual(status.extraTopics.rejected, [])
+  assert.equal(status.lastError, null)
+  await t.send({ type: 'connection_ack' })
+  assert.equal(t.sent.filter((m) => m.id === RANGE_ID && m.type === 'subscribe').length, 2)
+  assert.deepEqual((await t.recorder.status()).extraTopics.failed, [])
+})
+
+test('a failed topic write does not reject, sets lastError and is retried', async () => {
+  const t = await setup()
+  t.sqlite.exec('ALTER TABLE topic_samples RENAME TO broken')
+  await topic(t, RANGE, 'COMCEAEYAQ==', 1_000)
+  assert.match((await t.recorder.status()).lastError ?? '', /Topic sample write failed/)
+  t.sqlite.exec('ALTER TABLE broken RENAME TO topic_samples')
+  await topic(t, RANGE, 'COMCEAEYAQ==', 1_000)
+  assert.equal(topicRows(t.sqlite).length, 1)
+})
+
+test('the hourly budget stops a topic at 120 rows', async () => {
+  const t = await setup()
+  for (let i = 0; i < 121; i++) {
+    await topic(t, 'dynamics.vehicle.gear', i % 2 ? 'CAI=' : 'CAE=', 1_000 + i)
+  }
+  assert.equal(topicRows(t.sqlite).length, 120)
+  assert.deepEqual((await t.recorder.status()).extraTopics.throttled, ['dynamics.vehicle.gear'])
+  // Other topics keep their own budget.
+  await topic(t, RANGE, 'COMCEAEYAQ==', 1_000)
+  assert.equal(topicRows(t.sqlite).length, 121)
+})
+
+test('an UNAUTHENTICATED error on a topic subscription ends the session', async () => {
+  const t = await setup()
+  await knownState(t, 10_000)
+  rivianAnswers(UNAUTHENTICATED)
+  at(20_000)
+  await t.send({
+    id: RANGE_ID,
+    type: 'error',
+    payload: [{ message: 'Unauthenticated', extensions: { code: 'UNAUTHENTICATED' } }],
+  })
+  assert.equal(t.internals.ws, null)
+  assert.equal(await token(t), '')
+  const status = await t.recorder.status()
+  assert.match(
+    status.lastError ?? '',
+    /^Rivian rejected the session \(subscription px:dynamics\.vehicle\.range:v: UNAUTHENTICATED\)/,
+  )
+  assert.deepEqual(status.extraTopics.rejected, [])
 })
