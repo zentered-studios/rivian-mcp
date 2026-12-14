@@ -201,8 +201,8 @@ export function registerTools(server: McpServer, env: Env): void {
         `${SILENCE_MS / 60_000} minutes, even when signed in and connected) or signed out, then whether the recorder holds a`,
         'signed-in Rivian session and since when, whether it is connected to the live feed, the vehicles',
         'it knows, the time and age of the last message with data, any drive still open with its',
-        'distance so far, the live lock and power state, whether lock changes are recorded, and the',
-        'last error with its time. Use it first when drives, charging or lock data look missing or',
+        'distance so far, the live lock and power state, whether lock changes are recorded, the',
+        'metrics version with its backfill state, and the last error with its time. Use it first when drives, charging or lock data look missing or',
         'stale. For recorded drives use list_drives; for live vehicle readings use rivian_get_vehicle_state.',
         'Takes no arguments and returns readable text. Read-only: it reads recorder state, calls no',
         'Rivian API and sends no command to the vehicle.',
@@ -686,6 +686,12 @@ export function extraTopicsText(t: RecorderStatus['extraTopics']): string {
   return parts.join(', ')
 }
 
+/** The metrics line of recorder_status. */
+export function metricsText(m: NonNullable<RecorderStatus['metrics']>): string {
+  const repair = m.repairFrom === null ? '' : `, repair from ${iso(m.repairFrom)}`
+  return `version ${m.version}, backfill ${m.backfill}${repair}`
+}
+
 /** A duration for status text: minutes under 90 min, hours under 48 h, then days. */
 export function age(ms: number): string {
   const minutes = Math.max(0, Math.round(ms / 60_000))
@@ -720,6 +726,8 @@ export function describeRecorder(s: RecorderStatus, now: number): string {
     }),
     `Lock recording: ${lockRecordingText(s.lockRecording)}`,
     `Extra topics: ${extraTopicsText(s.extraTopics)}`,
+    // A Recorder from before metrics sends none while a deploy rolls out.
+    ...(s.metrics ? [`Metrics: ${metricsText(s.metrics)}`] : []),
   ]
   if (s.lastError) {
     lines.push(`Last error: ${s.lastError}${s.lastErrorAt ? ` (${iso(s.lastErrorAt)})` : ''}`)

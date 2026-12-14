@@ -37,6 +37,16 @@ import {
   startPending,
 } from './logins.ts'
 import {
+  isBucketed,
+  METRIC_BUCKET_MS,
+  METRIC_TOPICS,
+  METRICS_DAILY_CAP,
+  METRICS_VERSION,
+  type MetricRow,
+  metricTs,
+  topicMetrics,
+} from './metrics.ts'
+import {
   CHARGING_RVMS,
   decodeCharging,
   decodeGnss,
@@ -50,6 +60,7 @@ import {
 } from './parallax.ts'
 import type { PendingAuthorization, PendingLogin } from './pending.ts'
 import { completeSignIn } from './provider.ts'
+import { topicCatalogSql } from './queries.ts'
 import {
   type DoorLocks,
   eventToStore,
@@ -103,6 +114,24 @@ const RECONNECT_TEXT = 'Reconnect the Rivian connector to sign in again.'
 const FLUSH_POINTS = 12
 /** Window of the per-topic row budget, MAX_ROWS_PER_HOUR. */
 const HOUR_MS = 60 * 60_000
+/** Topic rows the metric backfill reads per alarm. */
+const METRICS_PAGE = 200
+
+/**
+ * Where the metric backfill stands, in storage under `metricsBackfill`: the next topic rows to
+ * read are those of `vehicleId` and `rvm` after `ts`, from `fromTs` on. `version` is the
+ * METRICS_VERSION the run builds; a run of an older version starts over.
+ */
+interface MetricsCursor {
+  version: number
+  vehicleId: string
+  rvm: string
+  ts: number
+  fromTs: number
+}
+
+const INSERT_METRIC = (mode: 'IGNORE' | 'REPLACE') =>
+  `INSERT OR ${mode} INTO metrics (vehicle_id, metric, ts, value, label) VALUES (?, ?, ?, ?, ?)`
 
 const PARALLAX_SUBSCRIPTION = `subscription ParallaxMessages($vehicleId: String!, $rvms: [String!]) {
   parallaxMessages(vehicleId: $vehicleId, rvms: $rvms) { payload timestamp rvm }
@@ -154,6 +183,16 @@ export interface RecorderStatus {
    * `throttled`: hit MAX_ROWS_PER_HOUR since the recorder started.
    */
   extraTopics: { subscribed: number; rejected: string[]; failed: string[]; throttled: string[] }
+  /**
+   * Decoded metrics (metrics.ts). Optional: a Recorder from before metrics has none, and
+   * describeRecorder must still work against it while a deploy rolls out.
+   * `repairFrom`: a metric write failed; the backfill rewrites metrics from this ts on.
+   */
+  metrics?: {
+    version: number
+    backfill: 'done' | 'running' | 'paused (daily cap)'
+    repairFrom: number | null
+  }
 }
 
 export class Recorder extends DurableObject<Env> {
@@ -357,6 +396,22 @@ export class Recorder extends DurableObject<Env> {
         failed: [...this.failedTopics].filter((rvm) => !this.rejectedTopics.has(rvm)),
         throttled: [...this.throttledTopics],
       },
+      metrics: await this.metricsStatus(),
+    }
+  }
+
+  private async metricsStatus(): Promise<NonNullable<RecorderStatus['metrics']>> {
+    const storage = this.ctx.storage
+    const version = await storage.get<number>('metricsVersion')
+    const cursor = await storage.get<MetricsCursor>('metricsBackfill')
+    const repairFrom = (await storage.get<number>('metricsRepairFrom')) ?? null
+    const budget = await storage.get<{ day: string; rows: number }>('metricsBackfillDay')
+    const pending = cursor !== undefined || version !== METRICS_VERSION || repairFrom !== null
+    const capped = budget?.day === utcDay(Date.now()) && budget.rows >= METRICS_DAILY_CAP
+    return {
+      version: METRICS_VERSION,
+      backfill: !pending ? 'done' : capped ? 'paused (daily cap)' : 'running',
+      repairFrom,
     }
   }
 
@@ -391,6 +446,11 @@ export class Recorder extends DurableObject<Env> {
       await this.fail(error)
     }
     await this.flushTopics(now)
+    try {
+      await this.backfillMetrics(now)
+    } catch (error) {
+      this.lastError = `Metric backfill failed: ${error instanceof Error ? error.message : String(error)}`
+    }
     // During a backoff only the flush above runs.
     if (Date.now() >= this.retryAt) await this.reconnect()
     await this.scheduleAlarm()
@@ -849,7 +909,160 @@ export class Recorder extends DurableObject<Env> {
     // A replay hits the primary key and uses none of the budget.
     if (changes > 0) budget.rows++
     this.topicLast.set(key, { ts, payload })
+    if (changes > 0) await this.writeMetrics(vehicleId, rvm, ts, payload)
     return true
+  }
+
+  /**
+   * Writes the metric rows of a stored topic row. Runs after the raw row and never fails the
+   * caller: an error goes to `lastError` and records where the alarm backfill repairs from.
+   * A bucketed topic writes only from the newest row of its bucket, so a late older row
+   * changes nothing (metrics.ts).
+   */
+  private async writeMetrics(
+    vehicleId: string,
+    rvm: string,
+    ts: number,
+    payload: string,
+  ): Promise<void> {
+    if (!METRIC_TOPICS.includes(rvm)) return
+    const db = this.env.DB
+    try {
+      const rows = topicMetrics(rvm, payload)
+      if (rows.length === 0) return
+      const at = metricTs(rvm, ts)
+      const bucketed = isBucketed(rvm)
+      if (bucketed) {
+        const newest = await db
+          .prepare(
+            'SELECT MAX(ts) AS ts FROM topic_samples WHERE vehicle_id = ? AND rvm = ? AND ts >= ? AND ts < ?',
+          )
+          .bind(vehicleId, rvm, at, at + METRIC_BUCKET_MS)
+          .first<{ ts: number | null }>()
+        if (newest?.ts !== ts) return
+      }
+      await db.batch(this.metricStatements(vehicleId, at, rows, bucketed ? 'REPLACE' : 'IGNORE'))
+    } catch (error) {
+      this.lastError = `Metric write failed (${rvm}): ${error instanceof Error ? error.message : String(error)}`
+      try {
+        const from = await this.ctx.storage.get<number>('metricsRepairFrom')
+        await this.ctx.storage.put(
+          'metricsRepairFrom',
+          from === undefined ? ts : Math.min(from, ts),
+        )
+      } catch {
+        // The error above is already reported.
+      }
+    }
+  }
+
+  private metricStatements(
+    vehicleId: string,
+    ts: number,
+    rows: MetricRow[],
+    mode: 'IGNORE' | 'REPLACE',
+  ): D1PreparedStatement[] {
+    const db = this.env.DB
+    return rows.map((r) =>
+      db.prepare(INSERT_METRIC(mode)).bind(vehicleId, r.metric, ts, r.value, r.label),
+    )
+  }
+
+  /**
+   * Builds metric rows from topic_samples when METRICS_VERSION changed or a metric write failed.
+   * Called by the alarm. The first tick of a new version writes the latest row of every metric
+   * topic, so readers work at once; later ticks walk the stored rows per vehicle and topic,
+   * METRICS_PAGE rows per tick, with INSERT OR REPLACE, so a page written twice gives the same
+   * rows. Writes at most METRICS_DAILY_CAP rows per UTC day. Never touches topic_samples.
+   */
+  private async backfillMetrics(now: number): Promise<void> {
+    const storage = this.ctx.storage
+    const version = await storage.get<number>('metricsVersion')
+    let cursor = await storage.get<MetricsCursor>('metricsBackfill')
+    if (cursor && cursor.version !== METRICS_VERSION) cursor = undefined
+    const repairFrom = await storage.get<number>('metricsRepairFrom')
+    if (!cursor && version === METRICS_VERSION && repairFrom === undefined) return
+    const day = utcDay(now)
+    const budget = await storage.get<{ day: string; rows: number }>('metricsBackfillDay')
+    let rows = budget?.day === day ? budget.rows : 0
+    if (rows >= METRICS_DAILY_CAP) return
+    const vehicles = (await this.vehicles()).map((v) => v.id)
+    const db = this.env.DB
+
+    if (!cursor) {
+      const fromTs = version === METRICS_VERSION ? (repairFrom ?? 0) : 0
+      // The repair moves into the run. A write that fails from now on sets a new repair point.
+      await storage.delete('metricsRepairFrom')
+      if (version !== METRICS_VERSION) {
+        for (const vehicleId of vehicles) {
+          const { results } = await db
+            .prepare(topicCatalogSql('topic_samples'))
+            .bind(
+              vehicleId,
+              JSON.stringify(METRIC_TOPICS),
+              Number.MAX_SAFE_INTEGER,
+              Number.MAX_SAFE_INTEGER - 1,
+            )
+            .all<{ rvm: string; last_ts: number | null; payload: string | null }>()
+          const statements = results.flatMap((r) =>
+            r.last_ts === null || r.payload === null
+              ? []
+              : this.metricStatements(
+                  vehicleId,
+                  metricTs(r.rvm, r.last_ts),
+                  topicMetrics(r.rvm, r.payload),
+                  'REPLACE',
+                ),
+          )
+          if (statements.length) await db.batch(statements)
+          rows += statements.length
+        }
+      }
+      cursor = vehicles.length
+        ? {
+            version: METRICS_VERSION,
+            vehicleId: vehicles[0],
+            rvm: METRIC_TOPICS[0],
+            ts: fromTs - 1,
+            fromTs,
+          }
+        : undefined
+    } else {
+      let read = 0
+      while (cursor && read < METRICS_PAGE && rows < METRICS_DAILY_CAP) {
+        const limit = METRICS_PAGE - read
+        const { results }: { results: { ts: number; payload: string }[] } = await db
+          .prepare(
+            'SELECT ts, payload FROM topic_samples WHERE vehicle_id = ?1 AND rvm = ?2 AND ts > ?3 AND ts >= ?4 ORDER BY ts LIMIT ?5',
+          )
+          .bind(cursor.vehicleId, cursor.rvm, cursor.ts, cursor.fromTs, limit)
+          .all<{ ts: number; payload: string }>()
+        const { vehicleId, rvm } = cursor
+        const statements = results.flatMap((r) =>
+          this.metricStatements(
+            vehicleId,
+            metricTs(rvm, r.ts),
+            topicMetrics(rvm, r.payload),
+            'REPLACE',
+          ),
+        )
+        if (statements.length) await db.batch(statements)
+        rows += statements.length
+        read += results.length
+        const last = results.at(-1)
+        cursor =
+          results.length === limit && last
+            ? { ...cursor, ts: last.ts }
+            : nextMetricsCursor(cursor, vehicles)
+      }
+    }
+    await storage.put('metricsBackfillDay', { day, rows })
+    if (cursor) {
+      await storage.put('metricsBackfill', cursor)
+    } else {
+      await storage.delete('metricsBackfill')
+      await storage.put('metricsVersion', METRICS_VERSION)
+    }
   }
 
   private async onParallax(
@@ -1111,6 +1324,20 @@ ON CONFLICT (id) DO UPDATE SET ended_at = excluded.ended_at, end_lat = excluded.
     this.buffer.set(vehicleId, [])
     await this.ctx.storage.put(`drive:${vehicleId}`, drive)
   }
+}
+
+const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10)
+
+/** The next topic of the vehicle, then the first topic of the next vehicle; undefined when done. */
+function nextMetricsCursor(cursor: MetricsCursor, vehicles: string[]): MetricsCursor | undefined {
+  const topic = METRIC_TOPICS.indexOf(cursor.rvm)
+  const start = { ts: cursor.fromTs - 1 }
+  if (topic >= 0 && topic < METRIC_TOPICS.length - 1) {
+    return { ...cursor, ...start, rvm: METRIC_TOPICS[topic + 1] }
+  }
+  const vehicle = vehicles.indexOf(cursor.vehicleId)
+  if (vehicle < 0 || vehicle >= vehicles.length - 1) return undefined
+  return { ...cursor, ...start, vehicleId: vehicles[vehicle + 1], rvm: METRIC_TOPICS[0] }
 }
 
 /**

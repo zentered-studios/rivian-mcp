@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
+import { chargingStateLabel } from '../src/metrics.ts'
 import {
   BREAKDOWN_SQL,
   DAILY_CAPACITY_SQL,
@@ -194,4 +195,98 @@ test('breakdown rows carry the counter and power from the JSON', () => {
     rows.map((r) => [r.ts, r.total_kwh, r.power_kw]),
     [[1000, 19.9, 1.4]],
   )
+})
+
+function chargeRow(d: DatabaseSync, ts: number, rvm: string, data: object) {
+  d.prepare('INSERT INTO charge_samples VALUES (?, ?, ?, ?, ?)').run(
+    'v1',
+    ts,
+    rvm,
+    JSON.stringify(data),
+    '',
+  )
+}
+
+test('metric_values adds the charging values under metric names, with an ISO time', () => {
+  const d = db()
+  const T = Date.UTC(2026, 11, 13, 8)
+  d.prepare('INSERT INTO metrics VALUES (?, ?, ?, ?, ?)').run('v1', 'range_km', T, 300, null)
+  d.prepare('INSERT INTO metrics VALUES (?, ?, ?, ?, ?)').run('v1', 'location', T, null, 'home')
+  chargeRow(d, T + 1, 'energy.high_voltage.battery_state', { socPct: 48.6, packEnergyKwh: 139 })
+  chargeRow(d, T + 2, 'energy_edge_compute.graphs.charge_session_breakdown', { totalKwh: 4.2 })
+  chargeRow(d, T + 3, 'charging.session.time_estimation', { timeToEndOfChargeS: 90 })
+  chargeRow(d, T + 4, 'charging.session.time_estimation', { timeToEndOfChargeMin: 80 })
+  chargeRow(d, T + 5, 'charging.session.status', { displayStatus: 3 })
+  chargeRow(d, T + 6, 'charging.session.status', { plugConnectionStatus: 1 })
+  const rows = d
+    .prepare('SELECT metric, ts, at, value, label FROM metric_values ORDER BY ts, metric')
+    .all()
+    .map((r) => ({ ...r }))
+  assert.deepEqual(rows, [
+    { metric: 'location', ts: T, at: '2026-12-13T08:00:00Z', value: null, label: 'home' },
+    { metric: 'range_km', ts: T, at: '2026-12-13T08:00:00Z', value: 300, label: null },
+    { metric: 'pack_capacity_kwh', ts: T + 1, at: '2026-12-13T08:00:00Z', value: 139, label: null },
+    { metric: 'soc_pct', ts: T + 1, at: '2026-12-13T08:00:00Z', value: 48.6, label: null },
+    {
+      metric: 'charge_session_kwh',
+      ts: T + 2,
+      at: '2026-12-13T08:00:00Z',
+      value: 4.2,
+      label: null,
+    },
+    {
+      metric: 'minutes_to_charge_limit',
+      ts: T + 3,
+      at: '2026-12-13T08:00:00Z',
+      value: 90,
+      label: null,
+    },
+    {
+      metric: 'minutes_to_charge_limit',
+      ts: T + 4,
+      at: '2026-12-13T08:00:00Z',
+      value: 80,
+      label: null,
+    },
+    {
+      metric: 'charging_state',
+      ts: T + 5,
+      at: '2026-12-13T08:00:00Z',
+      value: null,
+      label: 'charging active',
+    },
+  ])
+})
+
+test('metric_values labels every charging state as chargingStateLabel does', () => {
+  const d = db()
+  for (let code = 0; code <= 26; code++) {
+    chargeRow(d, code, 'charging.session.status', { displayStatus: code })
+  }
+  const labels = d
+    .prepare("SELECT ts, label FROM metric_values WHERE metric = 'charging_state' ORDER BY ts")
+    .all()
+  assert.equal(labels.length, 27)
+  for (const r of labels) assert.equal(r.label, chargingStateLabel(Number(r.ts)), String(r.ts))
+  assert.equal(labels[26].label, 'unknown (26)')
+})
+
+test('metric_daily gives count, min, max and avg per vehicle, metric and UTC day', () => {
+  const d = db()
+  const day = Date.UTC(2026, 11, 13)
+  const row = d.prepare('INSERT INTO metrics VALUES (?, ?, ?, ?, ?)')
+  row.run('v1', 'range_km', day + 1_000, 300, null)
+  row.run('v1', 'range_km', day + 2_000, 310, null)
+  row.run('v1', 'range_km', day + DAY + 1_000, 320, null)
+  row.run('v1', 'gear', day + 1_000, null, 'park')
+  chargeRow(d, day + 3_000, 'energy.high_voltage.battery_state', { socPct: 50 })
+  const rows = d
+    .prepare('SELECT metric, day, n, min, max, avg FROM metric_daily ORDER BY metric, day')
+    .all()
+    .map((r) => ({ ...r }))
+  assert.deepEqual(rows, [
+    { metric: 'range_km', day: '2026-12-13', n: 2, min: 300, max: 310, avg: 305 },
+    { metric: 'range_km', day: '2026-12-14', n: 1, min: 320, max: 320, avg: 320 },
+    { metric: 'soc_pct', day: '2026-12-13', n: 1, min: 50, max: 50, avg: 50 },
+  ])
 })

@@ -4,12 +4,14 @@ import { join } from 'node:path'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { afterEach, mock, test } from 'node:test'
 import { emptySession, type Session } from '../../src/rivian-api.ts'
+import { METRICS_DAILY_CAP } from '../src/metrics.ts'
 import { RVMS } from '../src/parallax.ts'
 import { TOPIC_RVMS } from '../src/topics.ts'
 import {
   VEHICLE_STATE_LOCK_SUBSCRIPTION,
   VEHICLE_STATE_SUBSCRIPTION,
 } from '../src/vehicle-state.ts'
+import { double, float, message, payload as proto, varint } from './support/proto.ts'
 import './support/cloudflare-stub.ts'
 
 // The Recorder extends a class from `cloudflare:workers`, which the stub provides.
@@ -1346,4 +1348,184 @@ test('an UNAUTHENTICATED error on a topic subscription ends the session', async 
     /^Rivian rejected the session \(subscription px:dynamics\.vehicle\.range:v: UNAUTHENTICATED\)/,
   )
   assert.deepEqual(status.extraTopics.rejected, [])
+})
+
+const PARKED = 'energy_edge_compute.graphs.parked_energy_distributions'
+/** A parked_energy_distributions payload: total kWh of the 24-hour and the session window. */
+const parkedPayload = (day: number, session: number) =>
+  proto(message(1, float(1, day)), message(3, float(1, session)))
+const metricRows = (sqlite: DatabaseSync, metric?: string) =>
+  sqlite
+    .prepare(
+      `SELECT metric, ts, value, label FROM metrics${metric ? ' WHERE metric = ?' : ''} ORDER BY metric, ts`,
+    )
+    .all(...(metric ? [metric] : []))
+    .map((r) => ({ ...r }))
+
+test('a stored topic row writes its metric rows at the same ts; a replay adds none', async () => {
+  const t = await setup()
+  await topic(t, RANGE, 'COMCEAEYAQ==', 1_000)
+  await topic(t, RANGE, 'COMCEAEYAQ==', 1_000)
+  await topic(t, 'dynamics.vehicle.location', 'CAI=', 1_000)
+  assert.deepEqual(metricRows(t.sqlite), [
+    { metric: 'location', ts: 1_000, value: null, label: 'home' },
+    { metric: 'range_km', ts: 1_000, value: 355, label: null },
+  ])
+})
+
+test('parked energy metrics hold the newest row of their 10-minute bucket', async () => {
+  const t = await setup()
+  await topic(t, PARKED, parkedPayload(0.5, 0.1), 1_200_000)
+  await topic(t, PARKED, parkedPayload(0.75, 0.25), 1_320_000)
+  // An older row of the same bucket arrives late: stored raw, the bucket keeps the newest.
+  await topic(t, PARKED, parkedPayload(9, 9), 1_260_000)
+  await topic(t, PARKED, parkedPayload(1, 0.5), 1_800_000)
+  assert.equal(topicRows(t.sqlite).length, 4, 'every raw row is stored')
+  assert.deepEqual(metricRows(t.sqlite, 'parked_24h_kwh'), [
+    { metric: 'parked_24h_kwh', ts: 1_200_000, value: 0.75, label: null },
+    { metric: 'parked_24h_kwh', ts: 1_800_000, value: 1, label: null },
+  ])
+  // The backfill gives the same rows.
+  t.sqlite.exec('DELETE FROM metrics')
+  await backfill(t, Date.UTC(2026, 11, 13, 12))
+  assert.deepEqual(metricRows(t.sqlite, 'parked_24h_kwh'), [
+    { metric: 'parked_24h_kwh', ts: 1_200_000, value: 0.75, label: null },
+    { metric: 'parked_24h_kwh', ts: 1_800_000, value: 1, label: null },
+  ])
+})
+
+test('a failing metric write leaves raw topics, drives, charging and power intact', async () => {
+  const t = await setup()
+  t.sqlite.exec('ALTER TABLE metrics RENAME TO metrics_off')
+  await openDrive(t, 1_000, 6_000)
+  await topic(t, RANGE, 'COMCEAEYAQ==', 7_000)
+  await t.power('CAM=', 8_000)
+  await t.send({
+    id: 'v',
+    type: 'next',
+    payload: {
+      data: {
+        parallaxMessages: { payload: 'CAIQAxgB', timestamp: 9_000, rvm: 'charging.session.status' },
+      },
+    },
+  })
+  await t.send({
+    id: 'v',
+    type: 'next',
+    payload: {
+      data: {
+        parallaxMessages: {
+          payload: 'CIH4Aw==',
+          timestamp: 10_000,
+          rvm: 'dynamics.vehicle.odometer',
+        },
+      },
+    },
+  })
+  await t.gps(0.002, 11_000)
+  await t.internals.flushAll()
+  const count = (table: string) => t.sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()?.n
+  assert.deepEqual(
+    topicRows(t.sqlite).map((r) => r.rvm),
+    ['dynamics.vehicle.odometer', RANGE, 'vehicle.power.state'],
+  )
+  assert.equal(count('charge_samples'), 1)
+  assert.equal(count('drives'), 1)
+  assert.ok(Number(count('points')) >= 2)
+  assert.deepEqual(t.events(), [['power', 8_000, 'ready']])
+  assert.equal(t.internals.states.get('v')?.drive?.id, 'v-6000')
+  const status = await t.recorder.status()
+  assert.match(status.lastError ?? '', /^Metric write failed \(dynamics\.vehicle\.odometer\)/)
+  assert.equal(await t.storage.get('metricsRepairFrom'), 7_000)
+  assert.equal(status.metrics?.repairFrom, 7_000)
+
+  // Once the table is back, the alarm backfill repairs the missing rows.
+  t.sqlite.exec('ALTER TABLE metrics_off RENAME TO metrics')
+  await t.storage.put('metricsVersion', 1)
+  await backfill(t, Date.UTC(2026, 11, 13, 12))
+  assert.deepEqual(metricRows(t.sqlite), [
+    { metric: 'odometer_km', ts: 10_000, value: 64513, label: null },
+    { metric: 'range_km', ts: 7_000, value: 355, label: null },
+  ])
+  assert.equal(await t.storage.get('metricsRepairFrom'), undefined)
+  assert.deepEqual((await t.recorder.status()).metrics, {
+    version: 1,
+    backfill: 'done',
+    repairFrom: null,
+  })
+})
+
+/** Runs alarms at `now` until the backfill is done or `max` ticks passed. Returns the ticks. */
+async function backfill(t: Awaited<ReturnType<typeof setup>>, now: number, max = 20) {
+  t.internals.ws = { send() {}, close() {} }
+  rivianAnswers(VEHICLES_OK)
+  let ticks = 0
+  while (ticks < max) {
+    at(now)
+    await t.storage.put('lastMessageAt', now)
+    await t.internals.alarm()
+    ticks++
+    const state = (await t.recorder.status()).metrics?.backfill
+    mock.restoreAll()
+    if (state !== 'running') break
+  }
+  return ticks
+}
+
+/** 250 range rows and one tire row, written straight to topic_samples. */
+function storedTopics(sqlite: DatabaseSync) {
+  const row = sqlite.prepare(
+    'INSERT INTO topic_samples (vehicle_id, rvm, ts, payload) VALUES (?, ?, ?, ?)',
+  )
+  for (let i = 0; i < 250; i++) row.run('v', RANGE, 1_000 + i * 60_000, proto(varint(1, 100 + i)))
+  row.run('v', 'dynamics.tires.state', 5_000, proto(message(2, varint(1, 1), double(3, 3.1))))
+}
+
+test('the backfill seeds the latest rows, then pages through topic_samples and is idempotent', async () => {
+  const t = await setup()
+  const now = Date.UTC(2026, 11, 13, 12)
+  storedTopics(t.sqlite)
+  const raw = topicRows(t.sqlite)
+  t.internals.ws = { send() {}, close() {} }
+  rivianAnswers(VEHICLES_OK)
+  at(now)
+  await t.storage.put('lastMessageAt', now)
+  await t.internals.alarm()
+  mock.restoreAll()
+  // Tick 1: only the latest row of each metric topic.
+  assert.deepEqual(metricRows(t.sqlite, 'range_km'), [
+    { metric: 'range_km', ts: 1_000 + 249 * 60_000, value: 349, label: null },
+  ])
+  assert.equal((await t.recorder.status()).metrics?.backfill, 'running')
+  const ticks = await backfill(t, now)
+  assert.equal(ticks, 2, 'two pages of 200 rows')
+  const built = metricRows(t.sqlite)
+  assert.equal(built.filter((r) => r.metric === 'range_km').length, 250)
+  assert.equal(await t.storage.get('metricsVersion'), 1)
+  assert.equal(await t.storage.get('metricsBackfill'), undefined)
+  // A new run writes the same rows and leaves topic_samples alone.
+  await t.storage.delete('metricsVersion')
+  await backfill(t, now)
+  assert.deepEqual(metricRows(t.sqlite), built)
+  assert.deepEqual(topicRows(t.sqlite), raw)
+})
+
+test('the daily cap pauses the backfill until the next UTC day', async () => {
+  const t = await setup()
+  const now = Date.UTC(2026, 11, 13, 12)
+  storedTopics(t.sqlite)
+  await t.storage.put('metricsVersion', 1)
+  await t.storage.put('metricsRepairFrom', 0)
+  await t.storage.put('metricsBackfillDay', { day: '2026-12-13', rows: METRICS_DAILY_CAP - 1 })
+  await backfill(t, now)
+  at(now)
+  assert.equal((await t.recorder.status()).metrics?.backfill, 'paused (daily cap)')
+  mock.restoreAll()
+  const written = metricRows(t.sqlite).length
+  assert.ok(written > 0 && written <= 200, 'one page before the cap')
+  await backfill(t, now)
+  assert.equal(metricRows(t.sqlite).length, written, 'no rows while paused')
+  await backfill(t, now + 24 * 3_600_000)
+  assert.equal((await t.recorder.status()).metrics?.backfill, 'done')
+  assert.equal(metricRows(t.sqlite, 'range_km').length, 250)
 })
