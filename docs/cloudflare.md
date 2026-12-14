@@ -180,6 +180,8 @@ Cloudflare automatically deploys changes pushed to the production branch.
 
   ![Cloudflare's D1 Studio showing the charge_samples table of the rivian-mcp database](images/cloudflare-d1-charge-samples.png)
 
+- The `topic_samples` table holds 46 more vehicle topics, one row per change, kept until you delete them: range, efficiency, estimated mass, gear, drive mode, a home or work flag, cabin temperatures, tire pressures, climate, seat, door, lock and window states, charge limit and schedule, OTA state, alarm and Gear Guard state. Each row keeps the raw message Rivian sent. Three topics hold personal data: the active driver profile, departure schedules and the OTA install schedule. No tool returns these rows yet. Saved places, navigation and keys are not recorded.
+
 - Place names for drive starts and ends come from [Photon](https://photon.komoot.io) (komoot's OpenStreetMap geocoder). The Worker sends it the coordinate rounded to about 100 m, with no account or drive id, and caches the answer in D1 so each place is asked once. Labels stop at the neighborhood or city; no street or house number is stored or shown.
 - Map views request basemap tiles from Esri (`server.arcgisonline.com`). Tile requests reveal the map area being viewed and the requesting client's IP address, but do not contain the drive payload.
 - Your Rivian password passes through your Worker to Rivian and is not stored. The Worker keeps the session Rivian returns, the same way the Rivian app stays signed in.
