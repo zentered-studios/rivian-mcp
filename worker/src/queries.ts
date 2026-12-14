@@ -2,6 +2,8 @@
 // Bucket sizes are cast to INTEGER: a bound JS number can arrive as REAL, and `ts / REAL`
 // would put every row in its own group.
 
+import type { TopicTable } from './topics.ts'
+
 /** Binds: from, min drive meters, bucket ms. One point per bucket and drive. */
 export const STATS_POINTS_SQL = `SELECT drive_id, MIN(ts) AS ts, lat, lon, alt FROM points
 WHERE drive_id IN (SELECT id FROM drives WHERE started_at >= ?1 AND distance_m >= ?2)
@@ -69,3 +71,20 @@ export const BREAKDOWN_SQL = `SELECT ts, json_extract(data, '$.totalKwh') AS tot
   json_extract(data, '$.powerKw') AS power_kw, json_extract(data, '$.chargingState') AS charging_state
 FROM charge_samples WHERE vehicle_id = ?1 AND rvm = ?2 AND ts BETWEEN ?3 AND ?4
 ORDER BY ts`
+
+/**
+ * Binds: vehicle, JSON array of rvms, from, to. One row per rvm: rows in [from, to], the first
+ * row ever, and the latest row at or before `to` with its payload (null when there is none).
+ * `table` comes from tableFor, never from input.
+ */
+export const topicCatalogSql = (table: TopicTable) => `SELECT j.value AS rvm,
+  (SELECT COUNT(*) FROM ${table} t WHERE t.vehicle_id = ?1 AND t.rvm = j.value AND t.ts BETWEEN ?3 AND ?4) AS n,
+  (SELECT MIN(ts) FROM ${table} t WHERE t.vehicle_id = ?1 AND t.rvm = j.value) AS first_ts,
+  l.ts AS last_ts, l.payload
+FROM json_each(?2) j LEFT JOIN ${table} l ON l.vehicle_id = ?1 AND l.rvm = j.value
+  AND l.ts = (SELECT MAX(ts) FROM ${table} t WHERE t.vehicle_id = ?1 AND t.rvm = j.value AND t.ts <= ?4)`
+
+/** Binds: vehicle, rvm, from, to, limit. Rows of one topic in [from, to]. */
+export const topicHistorySql = (table: TopicTable, order: 'newest' | 'oldest') =>
+  `SELECT ts, payload FROM ${table} WHERE vehicle_id = ?1 AND rvm = ?2 AND ts BETWEEN ?3 AND ?4
+ORDER BY ts ${order === 'newest' ? 'DESC' : 'ASC'} LIMIT ?5`

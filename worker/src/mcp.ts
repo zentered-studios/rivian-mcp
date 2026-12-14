@@ -41,6 +41,7 @@ import type { RecorderStatus } from './recorder.ts'
 import { SILENCE_MS, type StateEvent } from './state-events.ts'
 import { MIN_AVG_SPEED_MPS, MIN_DRIVE_M } from './stats.ts'
 import { localIso, timezoneAt, utcIso, zoneAbbreviation } from './timezone.ts'
+import { registerTopicTools } from './topic-tools.ts'
 
 export type { DriveRow } from './enrich.ts'
 
@@ -70,7 +71,7 @@ export const RECONNECT = 'Reconnect the Rivian connector.'
 export const RECORDED_READ_ONLY =
   'Read-only: it reads recorded data from the recorder database, calls no Rivian API and sends no command to the vehicle.'
 
-const dateArg = (what: string) =>
+export const dateArg = (what: string) =>
   z
     .string()
     .date()
@@ -126,6 +127,16 @@ export function describeDrive(d: DriveFacts, open: boolean): string {
   ].join('\n')
 }
 
+/** Vehicles with recorded drives or lock and power events. */
+export async function recordedVehicles(db: D1Database): Promise<string[]> {
+  const { results } = await db
+    .prepare(
+      'SELECT DISTINCT vehicle_id FROM state_events UNION SELECT DISTINCT vehicle_id FROM drives',
+    )
+    .all<{ vehicle_id: string }>()
+  return results.map((r) => r.vehicle_id)
+}
+
 /**
  * Recording gaps in [from, to] for every vehicle with recorded data: silences from power
  * events and odometer jumps between drives. See gaps.ts.
@@ -136,13 +147,8 @@ export async function loadGaps(
   to: number,
   now = Date.now(),
 ): Promise<RecordingGap[]> {
-  const { results: vehicles } = await db
-    .prepare(
-      'SELECT DISTINCT vehicle_id FROM state_events UNION SELECT DISTINCT vehicle_id FROM drives',
-    )
-    .all<{ vehicle_id: string }>()
   const gaps: RecordingGap[] = []
-  for (const { vehicle_id: vehicleId } of vehicles) {
+  for (const vehicleId of await recordedVehicles(db)) {
     const [drives, events] = await Promise.all([
       db
         .prepare(PARKED_DRIVES_SQL)
@@ -173,8 +179,8 @@ const driveById = (db: D1Database, id: string) =>
 /** The speed half of `isNoise` for closed drives, so a LIMIT never counts rows it would drop. */
 const MIN_SPEED_SQL = `(ended_at <= started_at OR distance_m >= (ended_at - started_at) / 1000.0 * ${MIN_AVG_SPEED_MPS})`
 
-const dayStart = (date: string) => Date.parse(`${date}T00:00:00Z`)
-const dayEnd = (date: string) => Date.parse(`${date}T23:59:59.999Z`)
+export const dayStart = (date: string) => Date.parse(`${date}T00:00:00Z`)
+export const dayEnd = (date: string) => Date.parse(`${date}T23:59:59.999Z`)
 
 export function registerTools(server: McpServer, env: Env): void {
   registerQueryTools(server, {
@@ -591,6 +597,8 @@ export function registerTools(server: McpServer, env: Env): void {
       }
     },
   )
+
+  registerTopicTools(server, env)
 }
 
 function answerJson(a: ParkedAnswer) {
