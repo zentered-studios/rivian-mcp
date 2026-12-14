@@ -189,6 +189,9 @@ const DECODERS: Record<string, Decoder> = {
     ),
 }
 
+/** Topics decodeTopic reads. */
+export const DECODED_TOPICS = Object.keys(DECODERS)
+
 /**
  * The live-confirmed fields of a topic payload, or null for an undecoded topic, an empty
  * payload, a payload that does not parse, or one without any confirmed field.

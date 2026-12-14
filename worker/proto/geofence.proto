@@ -1,0 +1,25 @@
+// From bretterer/rivian-python-client, src/rivian/parallax/proto/geofence.proto, read 2026-12-13.
+// MIT license, per the upstream pyproject.toml. Copied unchanged below this header.
+// Regenerate worker/src/topic-schemas.ts with npm run gen:topic-schemas after a change.
+
+syntax = "proto3";
+
+package rivian.parallax.geofence;
+
+// Reverse-engineered `geofence.*` RVM payloads; see ../geofence.py.
+
+// geofence.geofence_service.favoriteGeofences -- saved places.
+message FavoriteGeofences {
+  repeated Geofence geofence = 1;
+
+  message Geofence {
+    GeofenceType type = 1;
+    optional string name = 2;       // a name or street address
+  }
+}
+
+enum GeofenceType {
+  GEOFENCE_TYPE_CUSTOM = 0;
+  GEOFENCE_TYPE_HOME = 1;
+  GEOFENCE_TYPE_WORK = 2;
+}
