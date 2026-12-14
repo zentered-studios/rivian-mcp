@@ -170,3 +170,8 @@ WHERE vehicle_id = ?1 AND metric = 'charging_power_kw'
   AND ts >= COALESCE((SELECT MAX(ts) FROM charge_samples WHERE vehicle_id = ?1
     AND rvm = 'charging.session.status' AND json_extract(data, '$.displayStatus') <> 3), 0)
 ORDER BY ts DESC LIMIT 1`
+
+/** Binds: vehicle, from. charging_power_kw rows from that time on, oldest first. */
+export const CHARGING_POWER_SQL = `SELECT ts, value FROM metrics
+WHERE vehicle_id = ?1 AND metric = 'charging_power_kw' AND ts >= ?2 AND value IS NOT NULL
+ORDER BY ts`

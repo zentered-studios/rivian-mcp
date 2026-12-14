@@ -22,6 +22,7 @@ import type {
   TrackPoint,
 } from './app-data.ts'
 import { batterySamples, DAY_MS, driveWindowSamples } from './battery.ts'
+import { sessionPowerSeries } from './charging.ts'
 import { geocodeKey, reverseGeocodeMany } from './geocode.ts'
 import {
   type DriveRow,
@@ -36,6 +37,7 @@ import {
 import { RVM_BATTERY, RVM_CHARGE_BREAKDOWN } from './parallax.ts'
 import { chargingPowerKw } from './parked.ts'
 import {
+  CHARGING_POWER_SQL,
   DAILY_CAPACITY_SQL,
   LATEST_METRICS_SQL,
   SESSION_POWER_SQL,
@@ -403,11 +405,16 @@ async function chargingView(db: D1Database, days: number, to: number): Promise<C
       })
       return kw === null ? [] : [[p.ts, kw] as [number, number]]
     })
+    const { results: recorded } = await db
+      .prepare(CHARGING_POWER_SQL)
+      .bind(vehicleId, from - SESSION_GAP_MS)
+      .all<{ ts: number; value: number }>()
+    const recordedSeries: Series = recorded.map((r) => [r.ts, r.value])
     for (const s of chargeSessions(samples)) {
       // A session that ended before the period only appears because of the extra lookback.
       if (s.endedAt < from) continue
       const within = (ts: number) => ts >= s.startedAt && ts <= s.endedAt
-      const sessionPower = powerSeries.filter(([ts]) => within(ts))
+      const sessionPower = sessionPowerSeries(recordedSeries, powerSeries, s.startedAt, s.endedAt)
       const hours = (s.endedAt - s.startedAt) / 3_600_000
       sessions.push({
         vehicleId,

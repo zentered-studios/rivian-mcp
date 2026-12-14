@@ -44,7 +44,9 @@ function setup() {
   )
   const call = (name: string, args: Record<string, unknown> = {}) =>
     (tools.get(name) as Handler)(args)
-  return { call, insertDrive, event }
+  const charge = sqlite.prepare("INSERT INTO charge_samples VALUES ('v1', ?, ?, ?, '')")
+  const metric = sqlite.prepare('INSERT INTO metrics VALUES (?, ?, ?, ?, ?)')
+  return { call, insertDrive, event, charge, metric }
 }
 
 test('list_drives names an odometer jump between drives as missing data', async () => {
@@ -118,4 +120,41 @@ test('show_charging over a complete period has no note', async () => {
   const out = await t.call('show_charging', { days: 7 })
   assert.equal(out.content[0].text, 'Last 7 days: 0 charging sessions, 0.0 kWh added.')
   assert.deepEqual(out.structuredContent?.gaps, [])
+})
+
+test('show_charging takes the session power from charging.session.power, else the breakdown', async () => {
+  const t = setup()
+  // Two sessions: 50 to 60% two days ago, 60 to 70% today. Only the second has power rows.
+  for (const [start, soc] of [
+    [NOW - 2 * DAY, 50],
+    [NOW - 4 * H, 60],
+  ]) {
+    for (let i = 0; i <= 10; i++) {
+      const data = JSON.stringify({ socPct: soc + i, packEnergyKwh: 130 })
+      t.charge.run(start + i * 10 * 60_000, 'energy.high_voltage.battery_state', data)
+    }
+    const breakdown = JSON.stringify({ powerKw: 11, chargingState: 3 })
+    t.charge.run(
+      start + 30 * 60_000,
+      'energy_edge_compute.graphs.charge_session_breakdown',
+      breakdown,
+    )
+  }
+  t.metric.run('v1', 'charging_power_kw', NOW - 4 * H + 60_000, 1.4, null)
+  t.metric.run('v1', 'charging_power_kw', NOW - 4 * H + 50 * 60_000, 1.5, null)
+  const out = await t.call('show_charging', { days: 7 })
+  const sessions = out.structuredContent?.sessions as { peakKw: number; power: unknown }[]
+  assert.deepEqual(
+    sessions.map((s) => [s.peakKw, s.power]),
+    [
+      [
+        1.5,
+        [
+          [NOW - 4 * H + 60_000, 1.4],
+          [NOW - 4 * H + 50 * 60_000, 1.5],
+        ],
+      ],
+      [11, [[NOW - 2 * DAY + 30 * 60_000, 11]]],
+    ],
+  )
 })
