@@ -312,19 +312,3 @@ export function hasConfirmed(rvm: string): boolean {
     DECODED_TOPICS.includes(rvm)
   )
 }
-
-/**
- * What a topic carries, from the comment on its upstream message, without the topic name
- * upstream puts first. Null when upstream says nothing more.
- */
-export function topicNote(rvm: string): string | null {
-  const note = MESSAGES[TOPIC_MESSAGES[rvm] ?? '']?.note
-  if (!note) return null
-  const rest = note
-    .replace(
-      /^[a-z_0-9]+(\.[a-zA-Z_0-9]+)+( and [a-z_0-9]+(\.[a-zA-Z_0-9]+)+)?( \(same shape\))?(\s*--\s*|\.\s*|\s+|$)/,
-      '',
-    )
-    .trim()
-  return rest ? rest.charAt(0).toUpperCase() + rest.slice(1) : null
-}

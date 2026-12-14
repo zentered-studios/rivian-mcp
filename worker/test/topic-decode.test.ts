@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { generate, OUTPUT } from '../../scripts/gen-topic-schemas.ts'
-import { confirmedValues, decodeFields, hasConfirmed, topicNote } from '../src/topic-decode.ts'
+import { confirmedValues, decodeFields, hasConfirmed } from '../src/topic-decode.ts'
 import { ENUMS, MESSAGES, TOPIC_MESSAGES } from '../src/topic-schemas.ts'
 import { ALL_TOPICS } from '../src/topics.ts'
 import {
@@ -240,10 +240,4 @@ test('empty, unknown and broken input', () => {
   assert.deepEqual(decodeFields('comfort.cabin.pet_mode_status', ''), {})
   assert.equal(decodeFields('no.such.topic', 'CAE='), null)
   assert.equal(decodeFields('dynamics.vehicle.range', '!not base64!'), null)
-})
-
-test('notes drop the topic name upstream puts first', () => {
-  assert.equal(topicNote('geofence.geofence_service.favoriteGeofences'), 'Saved places.')
-  assert.equal(topicNote('vehicle.setting.network'), 'Signals are dBm; -255 means no reading.')
-  assert.equal(topicNote('dynamics.vehicle.gear'), null)
 })
