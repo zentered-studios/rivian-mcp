@@ -9,7 +9,9 @@ import { dateArg, dayEnd, dayStart, RECORDED_READ_ONLY, recordedVehicles } from 
 import { stateEventsPageSql, topicCatalogSql, topicHistorySql } from './queries.ts'
 import { SILENCE_MS } from './state-events.ts'
 import { utcIso } from './timezone.ts'
-import { confirmedValues, decodeFields, hasConfirmed, topicNote } from './topic-decode.ts'
+import { confirmedValues, decodeFields, hasConfirmed } from './topic-decode.ts'
+import { TOPIC_TITLES } from './topic-meta.ts'
+import { fieldPairs, presentFields } from './topic-present.ts'
 import { ALL_TOPICS, type TopicTable, tableFor } from './topics.ts'
 
 /** list_topics counts rows over this many days unless `since` says otherwise. */
@@ -22,10 +24,17 @@ const MAX_LINE_VALUE = 300
 
 const SORTED_TOPICS = [...ALL_TOPICS].sort()
 
-const LABELS =
-  '`confirmed` holds values checked against live payloads, with units in the key, or null. `fields` holds every field under its upstream proto name (bretterer/rivian-python-client): upstream meaning, not verified here; unknown_<n> marks a field upstream does not describe.'
+const LABELS = [
+  '`confirmed` holds values checked against live payloads, with units in the key, or null.',
+  '`fields` holds every field under its upstream proto name (bretterer/rivian-python-client),',
+  'made readable: the unit ends the key (distance_to_empty_km, pressure_bar), enums read as',
+  'short labels (normal, front left), epoch times as ISO UTC. That is upstream meaning, not',
+  'verified here. `field_notes` names fields that are unknown or unconfirmed by their path;',
+  'unknown_<n> marks a field upstream does not describe. With include_payload, `upstream_fields`',
+  'adds the raw upstream decode and `payload` the base64 protobuf.',
+].join(' ')
 
-const vehicleArg = z
+export const vehicleArg = z
   .string()
   .optional()
   .describe('Vehicle id, as in recorder_status. Omit when the recorder knows one vehicle.')
@@ -37,11 +46,11 @@ const includePayloadArg = z
   .boolean()
   .default(false)
   .describe(
-    'Also return the raw base64 protobuf and show key credentials in full. Defaults to false.',
+    'Also return the raw upstream decode (upstream_fields) and the base64 protobuf, and show key credentials in full. Defaults to false.',
   )
 
 /** The vehicle a call reads, or a text answer when there is none or the choice is unclear. */
-async function pickVehicle(
+export async function pickVehicle(
   db: D1Database,
   requested: string | undefined,
 ): Promise<{ id: string } | { answer: string }> {
@@ -99,19 +108,24 @@ async function catalog(
 
 /** The decoded view of one stored row. */
 function sample(rvm: string, payload: string, includePayload: boolean) {
+  const shown = presentFields(rvm, payload, { secrets: includePayload })
+  const notes = shown && Object.keys(shown.notes).length > 0 ? shown.notes : null
   return {
     confirmed: confirmedValues(rvm, payload),
-    fields: decodeFields(rvm, payload, { secrets: includePayload }),
-    ...(includePayload ? { payload } : {}),
+    fields: shown?.fields ?? null,
+    ...(notes ? { field_notes: notes } : {}),
+    ...(includePayload
+      ? { upstream_fields: decodeFields(rvm, payload, { secrets: true }), payload }
+      : {}),
   }
 }
 
-/** One text line: the value as compact JSON, cut for long values. */
+/** One text line: `key value` pairs, cut for long values. */
 function valueText(value: unknown): string {
-  const json = JSON.stringify(value)
-  return json.length > MAX_LINE_VALUE
-    ? `${json.slice(0, MAX_LINE_VALUE)}... (full value in structured data)`
-    : json
+  const pairs = fieldPairs(value).join('; ') || 'empty'
+  return pairs.length > MAX_LINE_VALUE
+    ? `${pairs.slice(0, MAX_LINE_VALUE)}... (full value in structured data)`
+    : pairs
 }
 
 const selectTopics = (topics: readonly string[] | undefined, prefix: string | undefined) =>
@@ -122,10 +136,11 @@ export function registerTopicTools(server: McpServer, env: Env): void {
     'list_topics',
     {
       description: [
-        `List the ${ALL_TOPICS.length} Parallax topics the recorder stores, each with what upstream says it`,
-        'carries, the table that holds it, rows recorded in the period, and the times of its first and',
-        'latest row. `decoded` reads confirmed when some values are checked against live payloads, else',
-        'upstream (field names only). Values are not returned. Topics with no row are listed as never',
+        `List the ${ALL_TOPICS.length} Parallax topics the recorder stores, each with a plain title of`,
+        'what it carries (`meaning`, from upstream), the table that holds it, rows recorded in the',
+        'period, and the times of its first and latest row. `decoded` reads confirmed when some',
+        'values are checked against live payloads, else upstream (field names only). Values are not',
+        'returned. Topics with no row are listed as never',
         `received. Rows are counted over the last ${DEFAULT_CATALOG_DAYS} days unless since or until say otherwise. Use it`,
         'to find a topic name. For the latest values use get_topic_snapshot; for one topic over time',
         'use get_topic_history; for lock and power changes use list_state_events. Returns text plus',
@@ -153,7 +168,7 @@ export function registerTopicTools(server: McpServer, env: Env): void {
       const rows = await catalog(env.DB, vehicle.id, topics, from, to)
       const list = rows.map((r) => ({
         topic: r.rvm,
-        meaning: topicNote(r.rvm),
+        meaning: TOPIC_TITLES[r.rvm] ?? null,
         table: tableFor(r.rvm),
         rows_in_period: r.n,
         first_at: r.first_ts === null ? null : utcIso(r.first_ts),

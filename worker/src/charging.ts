@@ -21,3 +21,22 @@ export function shouldSample(
   if (rvm === RVM_CHARGING_STATUS && data !== last.data) return true
   return ts - last.ts >= SAMPLE_MS
 }
+
+/** [ts, kW] points, oldest first. */
+export type PowerPoint = [number, number]
+
+/**
+ * The power curve of one charge session: charging_power_kw rows (charging.session.power,
+ * confirmed live) inside the window, else the breakdown power inside it. charging.session.power
+ * sends on change only, so its rows mark changes, not a fixed interval.
+ */
+export function sessionPowerSeries(
+  sessionPower: readonly PowerPoint[],
+  breakdown: readonly PowerPoint[],
+  startedAt: number,
+  endedAt: number,
+): PowerPoint[] {
+  const within = ([ts]: PowerPoint) => ts >= startedAt && ts <= endedAt
+  const recorded = sessionPower.filter(within)
+  return recorded.length ? recorded : breakdown.filter(within)
+}

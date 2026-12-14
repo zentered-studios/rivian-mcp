@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { afterEach, mock, test } from 'node:test'
 import type { z } from 'zod'
 import { fakeD1 } from './support/d1.ts'
-import { bytes, message, payload, string, varint } from './support/proto.ts'
+import { bytes, double, message, payload, string, varint } from './support/proto.ts'
 import './support/cloudflare-stub.ts'
 
 // Dynamic: the stub must resolve `cloudflare:workers` and the `.html` view first.
@@ -97,7 +97,7 @@ test('list_topics counts rows in both tables and lists topics never received', a
   const range = topics.find((x) => x.topic === RANGE)
   assert.deepEqual(range, {
     topic: RANGE,
-    meaning: null,
+    meaning: 'Remaining range in km, the low-range threshold and cold impact.',
     table: 'topic_samples',
     rows_in_period: 5,
     first_at: '2026-12-03T12:00:00Z',
@@ -133,13 +133,13 @@ test('get_topic_snapshot reads the latest row at or before a past moment', async
       at: '2026-12-13T09:00:00Z',
       age_min: 30,
       confirmed: { rangeKm: 320 },
-      fields: { distance_to_empty: 320 },
+      fields: { distance_to_empty_km: 320 },
     },
   ])
   assert.deepEqual(data(out).never, [KEYS])
   assert.match(
     out.content[0].text,
-    /dynamics\.vehicle\.range 2026-12-13T09:00:00Z \(30 min old\): \{"rangeKm":320\}/,
+    /dynamics\.vehicle\.range 2026-12-13T09:00:00Z \(30 min old\): rangeKm 320$/m,
   )
   const now = await t.call('get_topic_snapshot', { prefix: 'dynamics.vehicle.range' })
   assert.equal((data(now).samples as Sample[])[0].at, '2026-12-13T11:00:00Z')
@@ -192,12 +192,16 @@ test('a charging topic reads charge_samples', async () => {
       at: '2026-12-13T11:00:00Z',
       confirmed: { plugConnectionStatus: 2, displayStatus: 3, evseType: 1 },
       fields: {
-        connection_state: 'CONNECTION_STATE_CONNECTED',
-        charging_state: 'CHARGING_ACTIVE',
+        connection_state: 'connected',
+        charging_state: 'charging active',
         evse_type: 1,
       },
     },
   ])
+  assert.match(
+    out.content[0].text,
+    /2026-12-13T11:00:00Z plugConnectionStatus 2; displayStatus 3; evseType 1$/m,
+  )
 })
 
 test('key credentials are masked by default and returned with include_payload', async () => {
@@ -221,10 +225,37 @@ test('key credentials are masked by default and returned with include_payload', 
     credentials: { card: { credential: '09080706' } },
   })
   assert.equal(fullA.payload, KEY_A)
+  assert.deepEqual((fullA as Sample & { upstream_fields: unknown }).upstream_fields, {
+    label: { name: 'Example Phone' },
+    credentials: { card: { credential: '09080706' } },
+  })
+  assert.equal((a as Sample & { upstream_fields?: unknown }).upstream_fields, undefined)
 
   // The snapshot shows only the newest key.
   const snap = await t.call('get_topic_snapshot', { topics: [KEYS] })
   assert.equal((data(snap).samples as Sample[]).length, 1)
+})
+
+test('snapshot fields are readable and carry notes for unconfirmed fields', async () => {
+  const t = setup()
+  const TIRES = 'dynamics.tires.state'
+  t.topicRow.run(
+    'v1',
+    TIRES,
+    NOW - H,
+    payload(message(2, varint(1, 1), double(3, 3.1), varint(4, 1), varint(5, NOW - H))),
+  )
+  const out = await t.call('get_topic_snapshot', { topics: [TIRES] })
+  const [s] = data(out).samples as (Sample & { field_notes?: Record<string, string> })[]
+  assert.deepEqual(s.fields, {
+    tire: [
+      { pos: 'front left', pressure_bar: 3.1, validity: 1, timestamp: '2026-12-13T11:00:00Z' },
+    ],
+  })
+  assert.deepEqual(s.field_notes, {
+    'tire[].validity': 'Unconfirmed: reads 1 on fresh data; upstream calls 1 invalid',
+  })
+  assert.match(out.content[0].text, /\(60 min old\): flBar 3\.1$/m)
 })
 
 test('long values are cut in the text and kept whole in structured data', async () => {

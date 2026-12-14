@@ -84,7 +84,7 @@ Export your route, places and stats for [Roadbook](https://roadbook.us), an elec
 
 | Tool                           | What it does                                                                                |
 | ------------------------------ | ------------------------------------------------------------------------------------------- |
-| `show_status`                  | Live dashboard: doors, locks, tires, battery, charging and updates                          |
+| `show_status`                  | Live dashboard: doors, locks, tires, battery, charging, parked energy and updates           |
 | `show_drive`                   | One drive with its route map and speed, energy and elevation charts                         |
 | `show_stats`                   | Totals and efficiency for a period, with every route on one map                             |
 | `show_charging`                | Charging sessions with energy added, power and battery level curves                         |
@@ -96,6 +96,8 @@ Export your route, places and stats for [Roadbook](https://roadbook.us), an elec
 | `list_topics`                  | The 75 recorded vehicle topics with row counts and the time of the latest row               |
 | `get_topic_snapshot`           | The latest recorded value of every topic at a moment, decoded                               |
 | `get_topic_history`            | One topic over time, decoded, in pages                                                      |
+| `list_metrics`                 | The 33 decoded metrics, such as range and tire pressure, with their latest value            |
+| `get_metric_series`            | One metric over time, as rows or hourly or daily buckets, in pages                          |
 | `list_state_events`            | Recorded lock and power changes, with the times the recorder lost track                     |
 | `rivian_get_user_info`         | Your account, vehicles and software versions                                                |
 | `rivian_get_vehicle_state`     | Live battery, doors, tires, location, climate and OTA (over-the-air software update) status |

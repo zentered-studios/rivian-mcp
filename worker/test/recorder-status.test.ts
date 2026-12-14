@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { age, describeRecorder, extraTopicsText, lockRecordingText } from '../src/mcp.ts'
+import {
+  age,
+  describeRecorder,
+  extraTopicsText,
+  lockRecordingText,
+  metricsText,
+} from '../src/mcp.ts'
 import type { RecorderStatus } from '../src/recorder.ts'
 import './support/cloudflare-stub.ts'
 
@@ -106,4 +112,25 @@ test('a recorder with no message yet says none recorded', () => {
   const text = describeRecorder(status({ lastMessageAt: null, stale: true }), NOW)
   assert.match(text, /^Recording: STALE, no data from Rivian for over 10 min/)
   assert.match(text, /^Last message: none recorded$/m)
+})
+
+test('a status from a Recorder without metrics reads fine and has no metrics line', () => {
+  // A new Worker can call a Recorder that still runs the code from before metrics.
+  const old = status()
+  delete old.metrics
+  const text = describeRecorder(old, NOW)
+  assert.doesNotMatch(text, /^Metrics:/m)
+  assert.match(text, /^Extra topics: 46 subscribed$/m)
+})
+
+test('the metrics line shows the version, the backfill state and a repair point', () => {
+  const text = describeRecorder(
+    status({ metrics: { version: 1, backfill: 'running', repairFrom: NOW - 60 * MIN } }),
+    NOW,
+  )
+  assert.match(text, /^Metrics: version 1, backfill running, repair from 2026-12-09T00:00:00Z$/m)
+  assert.equal(
+    metricsText({ version: 2, backfill: 'paused (daily cap)', repairFrom: null }),
+    'version 2, backfill paused (daily cap)',
+  )
 })

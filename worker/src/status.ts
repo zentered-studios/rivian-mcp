@@ -20,6 +20,7 @@ import type {
   StatusView,
   TireStatus,
 } from './app-data.ts'
+import { utcIso } from './timezone.ts'
 
 export const STATUS_PROPERTIES = new Set([
   'cloudConnection',
@@ -92,10 +93,13 @@ export const STATUS_PROPERTIES = new Set([
   'btmOcHardwareFailureStatus',
 ])
 
-/** A recorder battery sample: parallax `energy.high_voltage.battery_state`. */
-export interface ParallaxBattery {
-  socPct: number
-  rangeKm: number
+/**
+ * The latest recorded range_km metric (dynamics.vehicle.range, always km). `trusted` when the
+ * recorder is not stale or the row is recent, so it still matches the vehicle.
+ */
+export interface RecordedRange {
+  km: number
+  trusted: boolean
 }
 
 export interface StatusInput {
@@ -104,11 +108,23 @@ export interface StatusInput {
   state: VehicleState
   ota: OtaStatus | null
   settings: UserSettings | null
-  /** Latest recorded battery sample, to tell the range unit when the settings do not. */
-  parallaxBattery: ParallaxBattery | null
+  /** Latest recorded range, to tell the range unit when the settings do not. */
+  recordedRange: RecordedRange | null
   powerKw: number | null
+  /** Latest recorded tire pressures in bar, and the time of the newest. */
+  tirePressuresBar: Record<Corner, number | null>
+  tirePressuresAt: number | null
+  energy: StatusView['energy']
   drive: { startedAt: number; distanceM: number } | null
   place: string | null
+}
+
+/** No recorded tire pressure. */
+export const NO_TIRE_PRESSURES: Record<Corner, number | null> = {
+  fl: null,
+  fr: null,
+  rl: null,
+  rr: null,
 }
 
 const M_PER_MI = 1609.344
@@ -127,6 +143,59 @@ const CLOSURES: [ClosureId, string, string][] = [
   ['sideBinRight', 'SideBinRight', 'Gear tunnel right'],
 ]
 
+/** A recorded range older than this counts only while the recorder is live. */
+export const RANGE_MAX_AGE_MS = 6 * 3_600_000
+
+/** The metrics show_status reads: latest row of each. */
+export const STATUS_METRICS = [
+  'range_km',
+  'tire_fl_bar',
+  'tire_fr_bar',
+  'tire_rl_bar',
+  'tire_rr_bar',
+  'efficiency_wh_per_km',
+  'parked_24h_kwh',
+  'parked_session_kwh',
+  'parked_24h_thermal_kwh',
+  'parked_24h_system_kwh',
+  'parked_24h_outlets_kwh',
+]
+
+/**
+ * The recorded parts of StatusInput from the latest metric rows. `live`: the recorder is
+ * signed in and not stale, so its latest rows match the vehicle whatever their age.
+ */
+export function recordedStatus(
+  rows: { metric: string; ts: number; value: number | null }[],
+  at: number,
+  live: boolean,
+): Pick<StatusInput, 'recordedRange' | 'tirePressuresBar' | 'tirePressuresAt' | 'energy'> {
+  const by = new Map(rows.filter((r) => r.value !== null).map((r) => [r.metric, r]))
+  const value = (metric: string) => by.get(metric)?.value ?? null
+  const range = by.get('range_km')
+  const tires = CORNERS.map(([c]) => by.get(`tire_${c}_bar`))
+  const tireTimes = tires.flatMap((t) => (t ? [t.ts] : []))
+  const energy = {
+    efficiencyWhPerKm: value('efficiency_wh_per_km'),
+    parked24hKwh: value('parked_24h_kwh'),
+    parkedSessionKwh: value('parked_session_kwh'),
+    thermalKwh: value('parked_24h_thermal_kwh'),
+    systemKwh: value('parked_24h_system_kwh'),
+    outletsKwh: value('parked_24h_outlets_kwh'),
+  }
+  return {
+    recordedRange:
+      range?.value == null
+        ? null
+        : { km: range.value, trusted: live || at - range.ts < RANGE_MAX_AGE_MS },
+    tirePressuresBar: Object.fromEntries(
+      CORNERS.map(([c], i) => [c, tires[i]?.value ?? null]),
+    ) as Record<Corner, number | null>,
+    tirePressuresAt: tireTimes.length ? Math.max(...tireTimes) : null,
+    energy: Object.values(energy).some((v) => v !== null) ? energy : null,
+  }
+}
+
 export function bodyShape(model: string): BodyShape {
   const m = model.toUpperCase()
   if (m.includes('R1T')) return 'R1T'
@@ -136,25 +205,25 @@ export function bodyShape(model: string): BodyShape {
 
 /**
  * Range in meters. The API sends distanceToEmpty in the in-vehicle unit without saying which.
- * The account setting decides when set; otherwise a recorder sample at the same SoC, whose
- * range is in km, tells km from miles by the ratio.
+ * The account setting decides when set. Otherwise a trusted recorded range, always km, tells km
+ * from miles by the ratio; when the ratio says neither, or the API sent none, the recorded range
+ * is the answer.
  */
 export function rangeMeters(
   raw: number | null,
   distanceUnit: string | null,
-  sample: ParallaxBattery | null,
-  socPct: number | null,
+  recorded: RecordedRange | null,
 ): number | null {
-  if (raw === null) return null
   const unit = distanceUnit?.toLowerCase() ?? ''
-  if (unit.startsWith('mi')) return Math.round(raw * M_PER_MI)
-  if (unit.startsWith('k')) return raw * 1000
-  if (!sample || socPct === null || sample.rangeKm <= 0) return null
-  if (Math.abs(sample.socPct - socPct) > 1) return null
-  const ratio = raw / sample.rangeKm
-  if (ratio > 0.9 && ratio < 1.1) return raw * 1000
-  if (ratio > 0.55 && ratio < 0.7) return Math.round(raw * M_PER_MI)
-  return null
+  if (raw !== null && unit.startsWith('mi')) return Math.round(raw * M_PER_MI)
+  if (raw !== null && unit.startsWith('k')) return raw * 1000
+  if (!recorded?.trusted || recorded.km <= 0) return null
+  if (raw !== null) {
+    const ratio = raw / recorded.km
+    if (ratio > 0.9 && ratio < 1.1) return raw * 1000
+    if (ratio > 0.55 && ratio < 0.7) return Math.round(raw * M_PER_MI)
+  }
+  return recorded.km * 1000
 }
 
 /**
@@ -264,7 +333,7 @@ export function buildStatus(input: StatusInput): StatusView {
     battery: {
       socPct,
       limitPct,
-      rangeM: rangeMeters(rangeRaw, settings?.distanceUnit ?? null, input.parallaxBattery, socPct),
+      rangeM: rangeMeters(rangeRaw, settings?.distanceUnit ?? null, input.recordedRange),
       rangeRaw,
       capacityKwh: num('batteryCapacity'),
       low: str('rangeThreshold') === 'vehicle_range_low',
@@ -284,6 +353,9 @@ export function buildStatus(input: StatusInput): StatusView {
     windows,
     closures,
     tires,
+    tirePressuresBar: input.tirePressuresBar,
+    tirePressuresAt: input.tirePressuresAt,
+    energy: input.energy,
     gearGuardLocked: flag('gearGuardLocked', 'locked', 'unlocked'),
     cabin: {
       tempC: celsius(num('cabinClimateInteriorTemperature'), tempUnit, setpointRaw),
@@ -440,6 +512,32 @@ const ACTIVITY: Record<Activity, string> = {
   asleep: 'Parked, asleep',
 }
 
+function tirePressureText(s: StatusView): string | null {
+  const known = CORNERS.filter(([c]) => s.tirePressuresBar[c] !== null)
+  if (known.length === 0) return null
+  const list = known.map(([c, , label]) => `${label} ${s.tirePressuresBar[c]} bar`).join(', ')
+  const when = s.tirePressuresAt === null ? '' : ` (recorded ${utcIso(s.tirePressuresAt)})`
+  return `Tire pressure: ${list}${when}.`
+}
+
+function energyText(e: StatusView['energy']): string | null {
+  if (!e) return null
+  const parts: string[] = []
+  if (e.parked24hKwh !== null) {
+    const split = [
+      e.thermalKwh !== null ? `thermal ${e.thermalKwh}` : null,
+      e.systemKwh !== null ? `system ${e.systemKwh}` : null,
+      e.outletsKwh !== null ? `outlets ${e.outletsKwh}` : null,
+    ].filter(Boolean)
+    parts.push(
+      `${e.parked24hKwh} kWh used parked in the last 24 h${split.length ? ` (${split.join(', ')})` : ''}`,
+    )
+  }
+  if (e.parkedSessionKwh !== null) parts.push(`${e.parkedSessionKwh} kWh this park session`)
+  if (e.efficiencyWhPerKm !== null) parts.push(`efficiency ${e.efficiencyWhPerKm} Wh/km`)
+  return parts.length ? `Energy: ${parts.join(', ')}.` : null
+}
+
 /** The text content for the model: the same facts as the dashboard, metric. */
 export function describeStatus(s: StatusView): string {
   const b = s.battery
@@ -490,6 +588,8 @@ export function describeStatus(s: StatusView): string {
           .join(', ')
       : null,
     s.cabin.tempC !== null ? `Cabin ${s.cabin.tempC} °C.` : null,
+    tirePressureText(s),
+    energyText(s.energy),
     s.online === false ? 'Vehicle offline; values are from its last sync.' : null,
     s.alerts.length
       ? `Attention: ${s.alerts.map((a) => a.text).join('; ')}.`

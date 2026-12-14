@@ -6,7 +6,10 @@ import {
   buildStatus,
   celsius,
   describeStatus,
+  NO_TIRE_PRESSURES,
+  RANGE_MAX_AGE_MS,
   rangeMeters,
+  recordedStatus,
   type StatusInput,
 } from '../src/status.ts'
 
@@ -89,8 +92,11 @@ function input(
     state: state({ ...PARKED, ...over }),
     ota: null,
     settings: null,
-    parallaxBattery: null,
+    recordedRange: null,
     powerKw: null,
+    tirePressuresBar: NO_TIRE_PRESSURES,
+    tirePressuresAt: null,
+    energy: null,
     drive: null,
     place: 'Boulder, Colorado',
     ...extra,
@@ -106,16 +112,82 @@ test('bodyShape picks the drawing per model', () => {
 })
 
 test('rangeMeters uses the account distance unit first', () => {
-  assert.equal(rangeMeters(300, 'km', null, 50), 300_000)
-  assert.equal(rangeMeters(300, 'miles', null, 50), 482_803)
+  const recorded = { km: 100, trusted: true }
+  assert.equal(rangeMeters(300, 'km', recorded), 300_000)
+  assert.equal(rangeMeters(300, 'miles', recorded), 482_803)
 })
 
-test('rangeMeters tells km from miles by a recorder sample at the same SoC', () => {
-  assert.equal(rangeMeters(300, null, { socPct: 48.5, rangeKm: 302 }, 48.6), 300_000)
-  assert.equal(rangeMeters(187, null, { socPct: 48.5, rangeKm: 302 }, 48.6), 300_947)
-  // A sample at another SoC says nothing about the unit.
-  assert.equal(rangeMeters(300, null, { socPct: 60, rangeKm: 302 }, 48.6), null)
-  assert.equal(rangeMeters(300, null, null, 48.6), null)
+test('rangeMeters tells km from miles by a trusted recorded range, then uses it', () => {
+  const recorded = { km: 302, trusted: true }
+  assert.equal(rangeMeters(300, null, recorded), 300_000)
+  assert.equal(rangeMeters(187, null, recorded), 300_947)
+  // The ratio says neither unit, or the API sent no range: the recorded km is the range.
+  assert.equal(rangeMeters(250, null, recorded), 302_000)
+  assert.equal(rangeMeters(null, null, recorded), 302_000)
+  // An untrusted range tells nothing.
+  assert.equal(rangeMeters(300, null, { km: 302, trusted: false }), null)
+  assert.equal(rangeMeters(300, null, null), null)
+  assert.equal(rangeMeters(null, null, null), null)
+})
+
+test('recordedStatus trusts the range while the recorder is live or the row is recent', () => {
+  const row = (metric: string, ts: number, value: number) => ({ metric, ts, value })
+  const old = AT - RANGE_MAX_AGE_MS - 1
+  assert.deepEqual(recordedStatus([row('range_km', old, 300)], AT, true).recordedRange, {
+    km: 300,
+    trusted: true,
+  })
+  assert.deepEqual(recordedStatus([row('range_km', old, 300)], AT, false).recordedRange, {
+    km: 300,
+    trusted: false,
+  })
+  assert.deepEqual(recordedStatus([row('range_km', AT - 60_000, 300)], AT, false).recordedRange, {
+    km: 300,
+    trusted: true,
+  })
+  const none = recordedStatus([], AT, true)
+  assert.deepEqual(none, {
+    recordedRange: null,
+    tirePressuresBar: NO_TIRE_PRESSURES,
+    tirePressuresAt: null,
+    energy: null,
+  })
+})
+
+test('recordedStatus reads tire pressures with the newest time and the parked energy', () => {
+  const rows = [
+    { metric: 'tire_fl_bar', ts: AT - 2_000, value: 3.15 },
+    { metric: 'tire_fr_bar', ts: AT - 1_000, value: 3.2 },
+    { metric: 'tire_rr_bar', ts: AT - 3_000, value: 3.2 },
+    { metric: 'parked_24h_kwh', ts: AT, value: 0.6 },
+    { metric: 'parked_24h_thermal_kwh', ts: AT, value: 0.2 },
+    { metric: 'parked_24h_system_kwh', ts: AT, value: 0.4 },
+    { metric: 'parked_24h_outlets_kwh', ts: AT, value: 0 },
+    { metric: 'parked_session_kwh', ts: AT, value: 0.1 },
+    { metric: 'efficiency_wh_per_km', ts: AT, value: 237 },
+  ]
+  const r = recordedStatus(rows, AT, true)
+  assert.deepEqual(r.tirePressuresBar, { fl: 3.15, fr: 3.2, rl: null, rr: 3.2 })
+  assert.equal(r.tirePressuresAt, AT - 1_000)
+  assert.deepEqual(r.energy, {
+    efficiencyWhPerKm: 237,
+    parked24hKwh: 0.6,
+    parkedSessionKwh: 0.1,
+    thermalKwh: 0.2,
+    systemKwh: 0.4,
+    outletsKwh: 0,
+  })
+  const view = buildStatus(input({}, r))
+  assert.deepEqual(view.tirePressuresBar, r.tirePressuresBar)
+  const text = describeStatus(view)
+  assert.match(
+    text,
+    /^Tire pressure: front left 3\.15 bar, front right 3\.2 bar, rear right 3\.2 bar \(recorded 2026-10-14T17:59:59Z\)\.$/m,
+  )
+  assert.match(
+    text,
+    /^Energy: 0\.6 kWh used parked in the last 24 h \(thermal 0\.2, system 0\.4, outlets 0\), 0\.1 kWh this park session, efficiency 237 Wh\/km\.$/m,
+  )
 })
 
 test('celsius converts °F by setting or by a setpoint only °F allows', () => {
@@ -288,9 +360,7 @@ test('a lock reading from only some doors is not reported as fully locked', () =
 })
 
 test('describeStatus gives the model the same facts', () => {
-  const text = describeStatus(
-    buildStatus(input({}, { parallaxBattery: { socPct: 48.6, rangeKm: 301 } })),
-  )
+  const text = describeStatus(buildStatus(input({}, { recordedRange: { km: 301, trusted: true } })))
   assert.equal(
     text,
     [

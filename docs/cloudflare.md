@@ -146,6 +146,7 @@ Tested in the Codex desktop app.
 - "Show my last drive." Claude shows a map, elevation and speed.
 - "Show my stats for the last 30 days."
 - "Show my charging sessions."
+- "How did my range change this week?" or "What are my tire pressures?" Claude reads the recorded metrics with `list_metrics` and `get_metric_series`.
 - "Does the car use more energy parked locked or unlocked?" The answer opens with both rates, the difference in kWh per 12 h and per day, and the share of time the car was awake or asleep. Each side needs 2 h covered by battery samples. Until then it compares the side that has them against time with no lock record and lists the hours still missing. Time before lock recording counts as unknown.
 - Everything the local version answers: "What's my battery level?", "Is there a software update?"
 
@@ -182,12 +183,40 @@ Cloudflare automatically deploys changes pushed to the production branch.
 
 - The `topic_samples` table holds 71 more vehicle topics, one row per change, kept until you delete them. With the 4 charging topics in `charge_samples`, that is every read topic Rivian's feed is known to send. Each row keeps the raw message Rivian sent. Besides range, climate, tires, doors, charging and OTA state, the table holds saved place names or street addresses, navigation destinations and routes, every driver's keys including credential material, the Wi-Fi name and MAC addresses, the driver profile and schedules. The tools `list_topics`, `get_topic_snapshot`, `get_topic_history` and `list_state_events` return these rows to the AI app you connect. Key credential bytes show as their length unless a call asks for the raw payload.
 
+- The `metrics` table holds named numbers decoded from those topics, such as `range_km`, `tire_fl_bar`, `cabin_c` and `parked_24h_kwh`, one row per stored topic row. The unit is in the name. The parked energy metrics keep one row per 10 minutes. The raw rows stay; metrics are a readable copy that the recorder rebuilds from them when the decoding changes. The tools `list_metrics` and `get_metric_series` return them.
+
 - Place names for drive starts and ends come from [Photon](https://photon.komoot.io) (komoot's OpenStreetMap geocoder). The Worker sends it the coordinate rounded to about 100 m, with no account or drive id, and caches the answer in D1 so each place is asked once. Drive labels stop at the neighborhood or city. Saved places and navigation data can hold street addresses as Rivian sends them.
 - Map views request basemap tiles from Esri (`server.arcgisonline.com`). Tile requests reveal the map area being viewed and the requesting client's IP address, but do not contain the drive payload.
 - Your Rivian password passes through your Worker to Rivian and is not stored. The Worker keeps the session Rivian returns, the same way the Rivian app stays signed in.
 - The first Rivian account that signs in owns your copy. After that, only its email can sign in. Sign-in attempts are limited to 10 per minute.
 - Until you sign in, anyone who finds your address can claim your copy with their own Rivian account. Connect right after you deploy. To pin the owner up front, add a `RIVIAN_EMAIL` secret: **Settings**, then **Variables and Secrets**.
 - Anyone who finds your address can try passwords for the owner's email, within that limit.
+
+## Query the metrics
+
+In D1 Studio, two views make the metrics readable without decoding anything:
+
+- `metric_values`: every metric row with an ISO time in `at`. It adds the battery level (`soc_pct`), pack capacity, energy added, minutes to the charge limit and the charging state from `charge_samples`.
+- `metric_daily`: count, minimum, maximum and average per metric and UTC day. Rows mark changes, not a fixed interval, so the average is not weighted by time.
+
+Some queries to start with:
+
+```sql
+-- Range over the last 7 days
+SELECT * FROM metric_daily WHERE metric = 'range_km' ORDER BY day DESC LIMIT 7;
+
+-- Latest pressure of each tire, in bar
+SELECT metric, value, MAX(ts) AS ts, at FROM metric_values WHERE metric LIKE 'tire_%' GROUP BY metric;
+
+-- Energy used while parked, as the vehicle reports it for the last 24 hours
+SELECT day, max AS kwh FROM metric_daily WHERE metric = 'parked_24h_kwh' ORDER BY day DESC LIMIT 14;
+
+-- Battery level range per day
+SELECT day, min, max FROM metric_daily WHERE metric = 'soc_pct' ORDER BY day DESC LIMIT 14;
+
+-- Charging state changes
+SELECT at, label FROM metric_values WHERE metric = 'charging_state' ORDER BY ts DESC LIMIT 20;
+```
 
 ## Remove it
 
