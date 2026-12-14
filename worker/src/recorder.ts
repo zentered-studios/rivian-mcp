@@ -792,7 +792,7 @@ export class Recorder extends DurableObject<Env> {
     const last = this.topicLast.get(key)
     if (shouldStore(last, ts, payload, topic.minMs)) {
       if (await this.storeTopic(vehicleId, msg.rvm, ts, payload)) this.topicPending.delete(key)
-    } else if (last && ts > last.ts) {
+    } else if (last) {
       // Back to the stored value: nothing is left to store.
       if (payload === last.payload) this.topicPending.delete(key)
       else this.topicPending.set(key, { vehicleId, rvm: msg.rvm, ts, payload })
@@ -834,17 +834,20 @@ export class Recorder extends DurableObject<Env> {
       return true
     }
     const data = decodeTopic(rvm, payload)
+    let changes: number
     try {
-      await this.env.DB.prepare(
+      const result = await this.env.DB.prepare(
         'INSERT OR IGNORE INTO topic_samples (vehicle_id, rvm, ts, payload, data) VALUES (?, ?, ?, ?, ?)',
       )
         .bind(vehicleId, rvm, ts, payload, data ? JSON.stringify(data) : null)
         .run()
+      changes = result.meta.changes
     } catch (error) {
       this.lastError = `Topic sample write failed (${rvm}): ${error instanceof Error ? error.message : String(error)}`
       return false
     }
-    budget.rows++
+    // A replay hits the primary key and uses none of the budget.
+    if (changes > 0) budget.rows++
     this.topicLast.set(key, { ts, payload })
     return true
   }
@@ -853,6 +856,8 @@ export class Recorder extends DurableObject<Env> {
     vehicleId: string,
     msg: { payload: string; timestamp: string | number; rvm: string },
   ): Promise<void> {
+    // GNSS, odometer and power also go to topic_samples. Write errors stay in storeTopic.
+    if (Object.hasOwn(TOPICS, msg.rvm)) await this.onTopic(vehicleId, msg)
     await this.loadStates()
     const ts = Number(msg.timestamp)
     // Receive time, not the vehicle's timestamp: Rivian replays old values on subscribe.

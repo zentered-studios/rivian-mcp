@@ -51,7 +51,11 @@ function fakeD1() {
   const hooks = { gate: null as Gate | null, failNext: false, batches: 0 }
   const statement = (sql: string, args: SQLInputValue[] = []) => ({
     bind: (...bound: SQLInputValue[]) => statement(sql, bound),
-    run: async () => sqlite.prepare(sql).run(...args),
+    // Shaped like D1Result: the recorder reads meta.changes.
+    run: async () => ({
+      success: true,
+      meta: { changes: Number(sqlite.prepare(sql).run(...args).changes) },
+    }),
     all: async () => ({ results: sqlite.prepare(sql).all(...args) }),
     first: async () => sqlite.prepare(sql).get(...args) ?? null,
     exec: () => sqlite.prepare(sql).run(...args),
@@ -1091,7 +1095,7 @@ test('connection_ack keeps the main parallax subscribe and adds one subscribe pe
     assert.equal(m.payload.query, main)
     assert.deepEqual(m.payload.variables, { vehicleId: 'v', rvms: [TOPIC_RVMS[i]] })
   }
-  assert.equal((await t.recorder.status()).extraTopics.subscribed, 46)
+  assert.equal((await t.recorder.status()).extraTopics.subscribed, 68)
 })
 
 test('a topic message writes one row with the raw payload and decoded data', async () => {
@@ -1180,6 +1184,75 @@ test('a change inside the topic interval is held back and written by the alarm',
   assert.equal(topicRows(t.sqlite).length, 2, 'written once')
 })
 
+test('a different payload with an older timestamp is stored', async () => {
+  const t = await setup()
+  const KEYS = 'device_table.vas_keyper.devices'
+  // One message per key: the second key carries an older timestamp.
+  await topic(t, KEYS, 'CgIYAw==', 2_000)
+  await topic(t, KEYS, 'CgIYAg==', 1_000)
+  // Replays of both on reconnect add no row and use no budget.
+  await topic(t, KEYS, 'CgIYAw==', 2_000)
+  await topic(t, KEYS, 'CgIYAg==', 1_000)
+  assert.deepEqual(
+    topicRows(t.sqlite).map((r) => [r.ts, r.payload]),
+    [
+      [1_000, 'CgIYAg=='],
+      [2_000, 'CgIYAw=='],
+    ],
+  )
+})
+
+test('replays that hit the primary key use none of the hourly budget', async () => {
+  const t = await setup()
+  for (let i = 0; i < 200; i++)
+    await topic(t, 'dynamics.vehicle.gear', i % 2 ? 'CAI=' : 'CAE=', 1_000 + (i % 2))
+  assert.equal(topicRows(t.sqlite).length, 2)
+  assert.deepEqual((await t.recorder.status()).extraTopics.throttled, [])
+})
+
+/** A dynamics.vehicle.gnss payload: fields 1 and 2 are doubles (lat, lon). */
+function gnssPayload(lat: number, lon: number): string {
+  const bytes = new Uint8Array(18)
+  const view = new DataView(bytes.buffer)
+  bytes[0] = 0x09
+  view.setFloat64(1, lat, true)
+  bytes[9] = 0x11
+  view.setFloat64(10, lon, true)
+  return btoa(String.fromCharCode(...bytes))
+}
+
+test('a GNSS message on the main subscription writes one topic row and still extends the drive', async () => {
+  const t = await setup()
+  await openDrive(t, 1_000, 6_000)
+  const before = t.internals.states.get('v')?.drive as unknown as { distanceM: number }
+  const distance = before.distanceM
+  const payload = gnssPayload(0.002, 0)
+  await t.send({
+    id: 'v',
+    type: 'next',
+    payload: {
+      data: { parallaxMessages: { payload, timestamp: '12000', rvm: 'dynamics.vehicle.gnss' } },
+    },
+  })
+  const drive = t.internals.states.get('v')?.drive as unknown as {
+    id: string
+    distanceM: number
+    lastStoredAt: number
+  }
+  assert.equal(drive.id, 'v-6000')
+  assert.ok(drive.distanceM > distance, 'the drive grew')
+  assert.equal(drive.lastStoredAt, 12_000)
+  assert.deepEqual(topicRows(t.sqlite), [
+    { vehicle_id: 'v', rvm: 'dynamics.vehicle.gnss', ts: 12_000, payload, data: null },
+  ])
+  // Power and odometer from the main subscription are copied too.
+  await t.power('CAM=', 13_000)
+  assert.deepEqual(
+    topicRows(t.sqlite).map((r) => r.rvm),
+    ['dynamics.vehicle.gnss', 'vehicle.power.state'],
+  )
+})
+
 const TOPIC_MISSING = [
   {
     message: 'Unknown rvm "body.windows.states".',
@@ -1193,13 +1266,13 @@ test('a rejected topic is not asked again and the main recording goes on', async
   await t.send({ id: 'px:body.windows.states:v', type: 'error', payload: TOPIC_MISSING })
   const status = await t.recorder.status()
   assert.deepEqual(status.extraTopics.rejected, ['body.windows.states'])
-  assert.equal(status.extraTopics.subscribed, 45)
+  assert.equal(status.extraTopics.subscribed, 67)
   assert.equal(status.lastError, null, 'topic failures do not overwrite lastError')
   t.sent.length = 0
   await t.send({ type: 'connection_ack' })
   const ids = t.sent.map((m) => m.id)
   assert.ok(!ids.includes('px:body.windows.states:v'))
-  assert.equal(ids.filter((id) => id?.startsWith('px:')).length, 45)
+  assert.equal(ids.filter((id) => id?.startsWith('px:')).length, 67)
   assert.ok(ids.includes('v') && ids.includes('state:v'))
 
   await openDrive(t, 1_000, 6_000)

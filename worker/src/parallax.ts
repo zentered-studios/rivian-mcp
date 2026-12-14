@@ -19,29 +19,56 @@ export const CHARGING_RVMS = [
 ]
 export const RVMS = [RVM_GNSS, RVM_POWER, RVM_ODOMETER, ...CHARGING_RVMS]
 
-export type Field = { field: number; wire: number; value: number | Uint8Array }
+/**
+ * One protobuf field. A varint above 2^53 loses precision as a number, so `big` carries its
+ * exact value; negative int32 and int64 values are such varints (ten bytes, two's complement).
+ */
+export type Field = { field: number; wire: number; value: number | Uint8Array; big?: bigint }
 
-export function readFields(bytes: Uint8Array): Field[] {
+/**
+ * Reads the fields of one message. `complete` is false when the bytes end inside a field or
+ * hold a wire type this reader does not know (3 and 4, the deprecated groups).
+ */
+export function readMessage(bytes: Uint8Array): { fields: Field[]; complete: boolean } {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const fields: Field[] = []
   let i = 0
+  let complete = true
   const varint = (): number => {
     let result = 0
     let scale = 1
     let byte: number
     do {
+      if (i >= bytes.length) {
+        complete = false
+        return Number.NaN
+      }
       byte = bytes[i++]
       result += (byte & 0x7f) * scale
       scale *= 128
     } while (byte & 0x80)
     return result
   }
+  const exact = (start: number): bigint => {
+    let result = 0n
+    for (let j = i - 1; j >= start; j--) result = (result << 7n) | BigInt(bytes[j] & 0x7f)
+    return result
+  }
   while (i < bytes.length) {
     const tag = varint()
+    if (!complete) break
     const field = Math.floor(tag / 8)
     const wire = tag & 7
-    if (wire === 0) fields.push({ field, wire, value: varint() })
-    else if (wire === 1 && i + 8 <= bytes.length) {
+    if (wire === 0) {
+      const start = i
+      const value = varint()
+      if (!complete) break
+      fields.push(
+        value > Number.MAX_SAFE_INTEGER
+          ? { field, wire, value, big: exact(start) }
+          : { field, wire, value },
+      )
+    } else if (wire === 1 && i + 8 <= bytes.length) {
       fields.push({ field, wire, value: view.getFloat64(i, true) })
       i += 8
     } else if (wire === 5 && i + 4 <= bytes.length) {
@@ -49,12 +76,22 @@ export function readFields(bytes: Uint8Array): Field[] {
       i += 4
     } else if (wire === 2) {
       const length = varint()
-      if (i + length > bytes.length) break
+      if (!complete || i + length > bytes.length) {
+        complete = false
+        break
+      }
       fields.push({ field, wire, value: bytes.subarray(i, i + length) })
       i += length
-    } else break
+    } else {
+      complete = false
+      break
+    }
   }
-  return fields
+  return { fields, complete }
+}
+
+export function readFields(bytes: Uint8Array): Field[] {
+  return readMessage(bytes).fields
 }
 
 export const fromBase64 = (payload: string): Uint8Array =>

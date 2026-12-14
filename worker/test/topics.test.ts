@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { RVMS } from '../src/parallax.ts'
+import { CHARGING_RVMS, RVMS } from '../src/parallax.ts'
 import {
+  ALL_TOPICS,
   decodeTopic,
-  PERSONAL_TOPICS,
   parseTopicId,
   pendingDue,
   shouldStore,
   TOPIC_RVMS,
   TOPICS,
+  tableFor,
   topicId,
 } from '../src/topics.ts'
 
@@ -61,15 +62,19 @@ test('decodeTopic returns null for undecoded topics, empty and broken payloads',
   assert.equal(decodeTopic('dynamics.vehicle.range', 'EAE='), null)
 })
 
-test('shouldStore keeps changes and drops replays, repeats and changes inside minMs', () => {
+test('shouldStore keeps changes and drops repeats and changes inside minMs', () => {
   const last = { ts: 10_000, payload: 'CAE=' }
   assert.equal(shouldStore(undefined, 10_000, 'CAE=', 60_000), true, 'first message')
-  assert.equal(shouldStore(last, 10_000, 'CAI=', 0), false, 'replayed ts')
-  assert.equal(shouldStore(last, 9_000, 'CAI=', 0), false, 'older ts')
   assert.equal(shouldStore(last, 20_000, 'CAE=', 0), false, 'same payload')
+  assert.equal(shouldStore(last, 5_000, 'CAE=', 0), false, 'same payload, older ts')
   assert.equal(shouldStore(last, 20_000, 'CAI=', 60_000), false, 'inside the interval')
   assert.equal(shouldStore(last, 70_000, 'CAI=', 60_000), true, 'after the interval')
   assert.equal(shouldStore(last, 10_001, 'CAI=', 0), true, 'no interval')
+  // One message per item: an older item with its own timestamp is a row too.
+  assert.equal(shouldStore(last, 9_000, 'CAI=', 0), true, 'older ts, other payload')
+  assert.equal(shouldStore(last, 9_000, 'CAI=', 60_000), false, 'older ts inside the interval')
+  // The same ts with another payload reaches the primary key, which ignores it.
+  assert.equal(shouldStore(last, 10_000, 'CAI=', 0), true, 'replayed ts')
 })
 
 test('pendingDue waits minMs after the last row', () => {
@@ -117,28 +122,41 @@ const UPSTREAM_COMMANDS = [
   'security.video_monitoring.disable_video_monitoring',
 ]
 
-test('the recorded topics are read topics outside the excluded areas', () => {
-  assert.equal(TOPIC_RVMS.length, 46)
-  assert.deepEqual(Object.keys(TOPICS), TOPIC_RVMS)
-  for (const rvm of TOPIC_RVMS) {
-    assert.ok(!RVMS.includes(rvm), `${rvm} is already in the main subscription`)
+const COMMAND_NAME = /\.(lock|unlock|open|close|panic|(set|start|stop|enable|disable|c2v)_\w+)$/
+
+test('every upstream read topic is recorded once and no command topic is', () => {
+  assert.equal(ALL_TOPICS.length, 75)
+  assert.equal(new Set(ALL_TOPICS).size, 75)
+  assert.equal(TOPIC_RVMS.length, 68)
+  for (const rvm of ALL_TOPICS) {
     assert.ok(!rvm.includes(':'), `${rvm} holds a colon`)
-    assert.doesNotMatch(rvm, /device_table|network|geofence|navigation|immobilizer/)
-    // Command names are the last segment of the rvm.
-    const name = rvm.split('.').at(-1) ?? ''
-    assert.doesNotMatch(
-      name,
-      /^(lock|unlock|open|close)$|^(set|start|stop|enable|disable)_|panic/,
-      `${rvm} looks like a command`,
-    )
+    assert.doesNotMatch(rvm, COMMAND_NAME, `${rvm} looks like a command`)
     assert.ok(!UPSTREAM_COMMANDS.includes(rvm), `${rvm} is a command`)
   }
-  for (const rvm of PERSONAL_TOPICS) assert.ok(TOPIC_RVMS.includes(rvm))
+  for (const rvm of UPSTREAM_COMMANDS) assert.match(rvm, COMMAND_NAME)
+  // No topic is subscribed twice: the main subscription carries the `main` topics.
+  for (const rvm of TOPIC_RVMS) assert.ok(!RVMS.includes(rvm), `${rvm} is in RVMS`)
+  assert.deepEqual(
+    Object.keys(TOPICS)
+      .filter((rvm) => TOPICS[rvm].main)
+      .sort(),
+    RVMS.filter((rvm) => !CHARGING_RVMS.includes(rvm)).sort(),
+  )
+})
+
+test('tableFor routes the charging topics to charge_samples', () => {
+  for (const rvm of CHARGING_RVMS) assert.equal(tableFor(rvm), 'charge_samples')
+  assert.equal(tableFor('dynamics.vehicle.gnss'), 'topic_samples')
+  assert.equal(tableFor('device_table.vas_keyper.devices'), 'topic_samples')
 })
 
 test('the minimum intervals follow the plan', () => {
   assert.equal(TOPICS['energy_edge_compute.graphs.charging_graph_global'].minMs, 600_000)
   assert.equal(TOPICS['charging.session.power'].minMs, 60_000)
   assert.equal(TOPICS['dynamics.vehicle.gear'].minMs, 0)
-  assert.equal(TOPIC_RVMS.filter((rvm) => TOPICS[rvm].minMs === 60_000).length, 12)
+  assert.equal(TOPICS['dynamics.vehicle.gnss'].minMs, 300_000)
+  assert.equal(TOPICS['vehicle.network.state'].minMs, 300_000)
+  assert.equal(TOPICS['dynamics.vehicle.odometer'].minMs, 60_000)
+  assert.equal(TOPICS['vehicle.power.state'].minMs, 0)
+  assert.equal(Object.values(TOPICS).filter((t) => t.minMs === 60_000).length, 17)
 })
