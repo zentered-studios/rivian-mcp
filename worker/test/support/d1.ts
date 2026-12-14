@@ -9,7 +9,11 @@ export function fakeD1() {
   for (const f of readdirSync(dir).sort()) sqlite.exec(readFileSync(join(dir, f), 'utf8'))
   const statement = (sql: string, args: SQLInputValue[] = []) => ({
     bind: (...bound: SQLInputValue[]) => statement(sql, bound),
-    run: async () => sqlite.prepare(sql).run(...args),
+    // Shaped like D1Result: the recorder reads meta.changes.
+    run: async () => ({
+      success: true,
+      meta: { changes: Number(sqlite.prepare(sql).run(...args).changes) },
+    }),
     all: async () => ({ results: sqlite.prepare(sql).all(...args) }),
     first: async () => sqlite.prepare(sql).get(...args) ?? null,
     exec: () => sqlite.prepare(sql).run(...args),

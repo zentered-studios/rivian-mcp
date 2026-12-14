@@ -1,19 +1,19 @@
-// Other Parallax topics: the recorder stores each change raw in topic_samples. Pure, no I/O.
-// Topic names come from bretterer/rivian-python-client (src/rivian/parallax, read 2026-12-13).
-// Every topic here is a read topic; command topics are never subscribed. decodeTopic reads only
-// fields checked against live payloads (2025 R1S, 2026-12-13).
-//
-// Left out on purpose: geofence.geofence_service.favoriteGeofences (place names and
-// coordinates), security.access.immobilizer_state, navigation.* (routes and positions),
-// device_table.vas_keyper.devices (key credentials), vehicle.network.state and
-// vehicle.setting.network.
+// Parallax read topics: the recorder stores each change raw in topic_samples. Pure, no I/O.
+// Topic names come from bretterer/rivian-python-client (src/rivian/parallax, read 2026-12-13),
+// which registers 75 read decoders. Every read topic is recorded; command topics are never
+// subscribed. decodeTopic reads only fields checked against live payloads (2025 R1S,
+// 2026-12-13).
 
-import { type Field, fromBase64, numberField, readFields } from './parallax.ts'
+import { CHARGING_RVMS, type Field, fromBase64, numberField, readFields } from './parallax.ts'
 
 const MINUTE = 60_000
 
-/** Recorded topics and the least time between two stored rows of one topic, by vehicle time. */
-export const TOPICS: Record<string, { minMs: number }> = {
+/**
+ * Recorded topics and the least time between two stored rows of one topic, by vehicle time.
+ * `main`: the topic arrives on the main parallax subscription (RVMS), which also feeds drives
+ * and power; the recorder copies it into topic_samples and gives it no subscription of its own.
+ */
+export const TOPICS: Record<string, { minMs: number; main?: true }> = {
   'charging.session.power': { minMs: MINUTE },
   'charging.session.notification': { minMs: 0 },
   'charging.session.remote_command': { minMs: 0 },
@@ -60,19 +60,49 @@ export const TOPICS: Record<string, { minMs: number }> = {
   'security.alarm.state': { minMs: 0 },
   'security.video_monitoring.state': { minMs: 0 },
   'parallax.wakeup.heartbeat': { minMs: MINUTE },
+  'geofence.geofence_service.favoriteGeofences': { minMs: 0 },
+  'security.access.immobilizer_state': { minMs: 0 },
+  'security.access.passive_entry_debug': { minMs: MINUTE },
+  'security.access.vas_fault': { minMs: 0 },
+  'security.access.btm': { minMs: 0 },
+  'security.access.passive_entry': { minMs: 0 },
+  'navigation.navigation_service.trip_info': { minMs: MINUTE },
+  'navigation.navigation_service.trip_progress': { minMs: MINUTE },
+  'device_table.vas_keyper.devices': { minMs: 0 },
+  'vehicle.network.state': { minMs: 5 * MINUTE },
+  'vehicle.setting.network': { minMs: 0 },
+  'gearguard_streaming.privacy.gearguard_streaming_in_vehicle_consent': { minMs: 0 },
+  'gearguard_streaming.privacy.gearguard_streaming_daily_limit': { minMs: 0 },
+  'user_passcodes.passcode_types.drive_auth': { minMs: 0 },
+  'vehicle_access.passive_entry.passive_entry': { minMs: 0 },
+  'vehicle_access.state.passive_entry': { minMs: 0 },
+  'holiday_celebration.car_costume.holiday_celebration_enabled': { minMs: 0 },
+  'holiday_celebration.car_costume.settings': { minMs: 0 },
+  'holiday_celebration.car_costume.state': { minMs: 0 },
+  'holiday_celebration.mobile_vehicle_settings.halloween_celebration_settings': { minMs: 0 },
+  'secure_file_transfer.pet_snapshot.secure_file': { minMs: 0 },
+  'charging.smart_charging.weighted_charging_forecast': { minMs: MINUTE },
+  // On the main subscription.
+  'dynamics.vehicle.gnss': { minMs: 5 * MINUTE, main: true },
+  'dynamics.vehicle.odometer': { minMs: MINUTE, main: true },
+  'vehicle.power.state': { minMs: 0, main: true },
 }
 
-export const TOPIC_RVMS = Object.keys(TOPICS)
+/** Topics with a px: subscription of their own. */
+export const TOPIC_RVMS = Object.keys(TOPICS).filter((rvm) => !TOPICS[rvm].main)
 
 /**
- * Topics that hold personal data: the driver profile, departure times and the OTA schedule.
- * Tools must not return their raw payloads.
+ * Every read topic the recorder stores. The charging topics stay in charge_samples, which
+ * holds their raw payload and decoded data.
  */
-export const PERSONAL_TOPICS = [
-  'vehicle.profiles.active_user',
-  'departure.schedule.schedule',
-  'ota.user_schedule.ota_config',
-]
+export const ALL_TOPICS = [...Object.keys(TOPICS), ...CHARGING_RVMS]
+
+export type TopicTable = 'topic_samples' | 'charge_samples'
+
+/** The table that holds a topic's rows. */
+export function tableFor(rvm: string): TopicTable {
+  return CHARGING_RVMS.includes(rvm) ? 'charge_samples' : 'topic_samples'
+}
 
 /** Most rows stored per vehicle and topic in one hour. Further messages are dropped. */
 export const MAX_ROWS_PER_HOUR = 120
@@ -100,8 +130,10 @@ export interface TopicSample {
 }
 
 /**
- * True when a message is a change worth a row. False for a replay (`ts` not newer), an
- * unchanged payload, or a change within `minMs` of the last row. Compares the raw base64.
+ * True when a message is a change worth a row: a payload unlike the last row's, at least
+ * `minMs` away from it in either direction. Older timestamps count: some topics send one
+ * message per item (device_table.vas_keyper.devices sends one per key), each with its own
+ * timestamp. The primary key drops replays. Compares the raw base64.
  */
 export function shouldStore(
   last: TopicSample | null | undefined,
@@ -109,9 +141,7 @@ export function shouldStore(
   payload: string,
   minMs: number,
 ): boolean {
-  if (!last) return true
-  if (ts <= last.ts || payload === last.payload) return false
-  return ts - last.ts >= minMs
+  return !last || (payload !== last.payload && Math.abs(ts - last.ts) >= minMs)
 }
 
 /** True once a held change may be stored: `minMs` passed since the last row, by `now`. */
