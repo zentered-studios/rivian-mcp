@@ -6,15 +6,15 @@ The recorder holds two subscriptions per vehicle on Rivian's websocket: `vehicle
 
 ## Tables
 
-| Table            | One row per                                              | Read by                                                                 |
-| ---------------- | -------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `drives`         | Drive: start and end, odometer, distance, top speed      | `list_drives`, `get_drive`, `show_drive`, `show_stats`, `export_drive`  |
-| `points`         | GPS point of a drive: position, altitude, speed, bearing | `get_drive`, `show_drive`, `export_drive`                               |
-| `charge_samples` | Change of one of the 4 charging topics, raw and decoded  | `show_charging`, `get_parked_energy`, metric tools, topic tools         |
-| `state_events`   | Lock or power change, or an `unknown` marker             | `list_state_events`, `get_parked_energy`, `recorder_status`, gap notes  |
-| `topic_samples`  | Change of one of the other 71 topics, raw payload        | `list_topics`, `get_topic_snapshot`, `get_topic_history`, `show_status` |
-| `metrics`        | Named number decoded from a `topic_samples` row          | `list_metrics`, `get_metric_series`, `show_status`                      |
-| `geocodes`       | Place label for a coordinate rounded to about 100 m      | Drive tools, through `enrich.ts`                                        |
+| Table            | One row per                                              | Read by                                                                     |
+| ---------------- | -------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `drives`         | Drive: start and end, odometer, distance, top speed      | `list_drives`, `get_drive`, `show_drive`, `show_stats`, `export_drive`      |
+| `points`         | GPS point of a drive: position, altitude, speed, bearing | `get_drive`, `show_drive`, `export_drive`                                   |
+| `charge_samples` | Change of one of the 4 charging topics, raw and decoded  | `show_charging`, `show_status`, `get_parked_energy`, metric and topic tools |
+| `state_events`   | Lock or power change, or an `unknown` marker             | `list_state_events`, `get_parked_energy`, `recorder_status`, gap notes      |
+| `topic_samples`  | Change of one of the other 71 topics, raw payload        | `list_topics`, `get_topic_snapshot`, `get_topic_history`                    |
+| `metrics`        | Named number decoded from a `topic_samples` row          | `list_metrics`, `get_metric_series`, `show_status`, `show_charging`         |
+| `geocodes`       | Place label for a coordinate rounded to about 100 m      | Drive tools, through `enrich.ts`                                            |
 
 The views `metric_values` and `metric_daily` join the metrics with the charging values in `charge_samples`. See [Query the metrics](cloudflare.md#query-the-metrics).
 
