@@ -1,15 +1,15 @@
 # Rivian MCP
 
-Ask Claude or ChatGPT about your Rivian and its recorded drives. This is an MCP (Model Context Protocol) server: it gives AI apps tools to read your vehicle data. The recorder is a small service in your Cloudflare account that saves your drives and charging sessions. Host it there, or use the local version for live vehicle data. Tool results go to the AI app you connect. See [data handling](docs/cloudflare.md#your-data).
+Ask Claude or ChatGPT about your Rivian and its recorded drives. This is an MCP (Model Context Protocol) server: it gives AI apps tools to read your vehicle data. The recorder is a small service in your Cloudflare account that saves your drives, charging sessions, lock and power changes, and every change to 75 vehicle topics such as range, tire pressure, climate and software updates. Host it there, or use the local version for live vehicle data. Tool results go to the AI app you connect. See [data handling](docs/cloudflare.md#your-data).
 
 Neither mode saves your Rivian password. The hosted Worker keeps the session Rivian returns in your Cloudflare account. The local version keeps it in `~/.rivian-mcp/session.json`, readable only by you.
 
 It only reads from Rivian. It sends no commands to your vehicle and changes no settings. This project is unofficial and not affiliated with or endorsed by Rivian.
 
-|        | Needs                                                  | Records drives | Where data goes                                                                             |
-| ------ | ------------------------------------------------------ | -------------- | ------------------------------------------------------------------------------------------- |
-| Hosted | A Cloudflare account, a GitHub account (or Node.js 24) | Yes            | Your Cloudflare account: D1 database, Durable Object and KV. Tool results go to the AI app. |
-| Local  | Node.js 24 or newer                                    | No             | Session in `~/.rivian-mcp/session.json` on your machine. Tool results go to the AI app.     |
+|        | Needs                                                  | Records drives     | Where data goes                                                                             |
+| ------ | ------------------------------------------------------ | ------------------ | ------------------------------------------------------------------------------------------- |
+| Hosted | A Cloudflare account, a GitHub account (or Node.js 24) | Yes, and 75 topics | Your Cloudflare account: D1 database, Durable Object and KV. Tool results go to the AI app. |
+| Local  | Node.js 24 or newer                                    | No                 | Session in `~/.rivian-mcp/session.json` on your machine. Tool results go to the AI app.     |
 
 ![Claude showing a recorded drive with its route on a map, distance, speed and elevation](docs/images/claude-show-drive.png)
 
@@ -71,6 +71,10 @@ ChatGPT and Codex work too: [Connect ChatGPT](docs/cloudflare.md#connect-chatgpt
 - "Does the car use more energy parked locked or unlocked?"
 - "How did the tire pressures change this month?"
 - "When was the car last unlocked?"
+- "How did my range change this week?"
+- "How much energy did the car use parked overnight, and on what?"
+- "When did the last software update install?"
+- "Is the car asleep or awake right now?"
 - "Export my last drive for Roadbook."
 - "What's my battery level?"
 - "Is there a software update available?"
@@ -107,7 +111,7 @@ Export your route, places and stats for [Roadbook](https://roadbook.us), an elec
 | `rivian_get_charging_schedule` | Your charging schedule                                                                      |
 | `rivian_get_drivers_and_keys`  | Drivers and their phone keys and key fobs                                                   |
 
-Cost, updates, where your data lives and how to remove it are in [docs/cloudflare.md](docs/cloudflare.md).
+Every table, metric and topic the recorder stores is listed in [docs/data.md](docs/data.md). Cost, updates, where your data lives and how to remove it are in [docs/cloudflare.md](docs/cloudflare.md).
 
 ## Run it locally
 
