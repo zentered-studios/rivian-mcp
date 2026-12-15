@@ -1,6 +1,6 @@
 # Record your drives with Cloudflare
 
-Run the recorder in your Cloudflare account to keep drive and charging history. Ask Claude or ChatGPT, "Show my last drive" or "How far did I drive this month?"
+Run the recorder in your Cloudflare account to keep drive and charging history, lock and power changes, and a row for every change to 75 vehicle topics. [What the recorder stores](data.md) lists them all. Ask Claude or ChatGPT, "Show my last drive" or "How far did I drive this month?"
 
 The local version queries live vehicle data without recording it. You can keep using it without Cloudflare.
 
@@ -148,6 +148,8 @@ Tested in the Codex desktop app.
 - "Show my charging sessions."
 - "How did my range change this week?" or "What are my tire pressures?" Claude reads the recorded metrics with `list_metrics` and `get_metric_series`.
 - "Does the car use more energy parked locked or unlocked?" The answer opens with both rates, the difference in kWh per 12 h and per day, and the share of time the car was awake or asleep. Each side needs 2 h covered by battery samples. Until then it compares the side that has them against time with no lock record and lists the hours still missing. Time before lock recording counts as unknown.
+- "When was the car last unlocked?" or "How long was it asleep last night?" Claude reads lock and power changes with `list_state_events`.
+- "What changed in the climate settings today?" or "When did the last software update install?" Claude reads the raw topics with `list_topics`, `get_topic_snapshot` and `get_topic_history`.
 - Everything the local version answers: "What's my battery level?", "Is there a software update?"
 
 ## When Rivian signs you out
@@ -177,11 +179,11 @@ Cloudflare automatically deploys changes pushed to the production branch.
 
 ## Your data
 
-- Recorded drives, points, charging samples, lock and power changes and cached place labels are stored in your Cloudflare D1 database. The Recorder Durable Object stores the Rivian session, owner and pending sign-ins; KV stores connector OAuth state. Tool results are sent to the AI app you connect. To look at the rows, open **Storage & Databases**, then **D1**, then **rivian-mcp**, then **Studio**.
+- Recorded drives, points, charging samples, lock and power changes, topic rows, metrics and cached place labels are stored in your Cloudflare D1 database. [What the recorder stores](data.md) lists every table, metric and topic. The Recorder Durable Object stores the Rivian session, owner and pending sign-ins; KV stores connector OAuth state. Tool results are sent to the AI app you connect. To look at the rows, open **Storage & Databases**, then **D1**, then **rivian-mcp**, then **Studio**.
 
   ![Cloudflare's D1 Studio showing the charge_samples table of the rivian-mcp database](images/cloudflare-d1-charge-samples.png)
 
-- The `topic_samples` table holds 71 more vehicle topics, one row per change, kept until you delete them. With the 4 charging topics in `charge_samples`, that is every read topic Rivian's feed is known to send. Each row keeps the raw message Rivian sent. Besides range, climate, tires, doors, charging and OTA state, the table holds saved place names or street addresses, navigation destinations and routes, every driver's keys including credential material, the Wi-Fi name and MAC addresses, the driver profile and schedules. The tools `list_topics`, `get_topic_snapshot`, `get_topic_history` and `list_state_events` return these rows to the AI app you connect. Key credential bytes show as their length unless a call asks for the raw payload.
+- The `topic_samples` table holds 71 more vehicle topics, one row per change, kept until you delete them. With the 4 charging topics in `charge_samples`, that is every read topic Rivian's feed is known to send. Each row keeps the raw message Rivian sent. Besides range, climate, tires, doors, charging and OTA state, the table holds saved place names or street addresses, navigation destinations and routes, every driver's keys including credential material, the Wi-Fi name and MAC addresses, the driver profile and schedules. See [Sensitive topics](data.md#sensitive-topics). The tools `list_topics`, `get_topic_snapshot`, `get_topic_history` and `list_state_events` return these rows to the AI app you connect. Key credential bytes show as their length unless a call asks for the raw payload.
 
 - The `metrics` table holds named numbers decoded from those topics, such as `range_km`, `tire_fl_bar`, `cabin_c` and `parked_24h_kwh`, one row per stored topic row. The unit is in the name. The parked energy metrics keep one row per 10 minutes. The raw rows stay; metrics are a readable copy that the recorder rebuilds from them when the decoding changes. The tools `list_metrics` and `get_metric_series` return them.
 

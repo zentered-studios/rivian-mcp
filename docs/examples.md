@@ -48,6 +48,92 @@ Charging views infer sessions from rising state of charge. Energy is estimated f
 
 Both dates are inclusive and filter the drive's start. The default minimum distance is 0.2 km; use `min_distance_km: 0` to inspect shorter recordings. Results are newest first, with at most 100 per call. Narrow the date range to find older drives.
 
+`recorder_status` takes no arguments. Its first line reads `ok`, `STALE` or `signed out`:
+
+```json
+{}
+```
+
+## Parked energy (Cloudflare only)
+
+`get_parked_energy` compares energy used parked locked against parked unlocked, at the place with the most parked hours over the last 30 days:
+
+```json
+{}
+```
+
+Another place and period:
+
+```json
+{ "since": "2026-11-01", "until": "2026-11-30", "lat": 40.054, "lon": -105.285 }
+```
+
+`lat` and `lon` go together. A rate needs 2 h covered by battery samples on each side.
+
+## Lock and power changes (Cloudflare only)
+
+`list_state_events` returns lock and power changes, newest first, 100 per page by default:
+
+```json
+{ "kind": "lock", "since": "2026-12-01" }
+```
+
+Omit `kind` for both. Pass `next_cursor` from the answer as `cursor` for the next page. `unknown` rows mark where the recorder lost track.
+
+## Recorded topics (Cloudflare only)
+
+`list_topics` lists the 75 topics with rows counted over the last 7 days. `prefix` narrows it:
+
+```json
+{ "prefix": "comfort" }
+```
+
+`get_topic_snapshot` returns the latest value of each topic at a moment, decoded. Omit `at` for now and `topics` for all 75:
+
+```json
+{
+  "at": "2026-12-01T08:00:00Z",
+  "topics": ["dynamics.tires.state", "dynamics.vehicle.range"]
+}
+```
+
+`get_topic_history` returns one topic over time, newest first, 50 rows per page by default and at most 500:
+
+```json
+{
+  "topic": "ota.deployment.state",
+  "since": "2026-11-01",
+  "order": "oldest",
+  "limit": 100
+}
+```
+
+Both topic readers accept `include_payload: true` for the raw upstream decode and the base64 protobuf. It also shows key credentials in full. See [what the recorder stores](data.md#sensitive-topics).
+
+## Metrics (Cloudflare only)
+
+`list_metrics` lists the 33 metrics with their latest value:
+
+```json
+{}
+```
+
+`get_metric_series` returns one metric over the last 7 days by default. `bucket` groups rows into UTC hours or days with count, min, max, avg and last:
+
+```json
+{ "metric": "range_km", "since": "2026-11-01", "bucket": "day" }
+```
+
+Every row of one tire:
+
+```json
+{ "metric": "tire_fl_bar", "since": "2026-12-10" }
+```
+
+Rows mark changes, not a fixed interval, so `avg` is not time-weighted. Pages hold up to 500 rows or buckets. Metric names are in [docs/data.md](data.md#metrics).
+
+The topic, metric and state event tools take an optional `vehicle_id`, as `recorder_status` lists it. Omit it when the recorder knows one vehicle.
+
 ## Export a completed drive
 
 `export_drive` defaults to the latest completed drive that is not GPS noise:
