@@ -97,12 +97,7 @@ export interface Opening {
 }
 
 export type ClosureId =
-  | 'frunk'
-  | 'liftgate'
-  | 'tailgate'
-  | 'tonneau'
-  | 'sideBinLeft'
-  | 'sideBinRight'
+  'frunk' | 'liftgate' | 'tailgate' | 'tonneau' | 'sideBinLeft' | 'sideBinRight'
 
 export interface ClosureStatus extends Opening {
   id: ClosureId
