@@ -33,7 +33,7 @@ Source and tests are TypeScript, run directly by Node's type stripping. Node doe
 | `src/format.ts`     | Human-readable MCP and CLI responses.                                                                                      |
 | `src/ui.ts`         | Terminal colors, progress bars, vehicle diagrams and tables.                                                               |
 
-Every query tool sets `readOnlyHint: true`. The login tools `rivian_login` and `rivian_submit_otp` do not. Consult [.claude/skills/SKILL.md](.claude/skills/SKILL.md) for API endpoints, signatures and tested fields.
+Every query tool sets `readOnlyHint: true`. The login tools `rivian_login` and `rivian_submit_otp` do not. Consult [.claude/skills/rivian-api/SKILL.md](.claude/skills/rivian-api/SKILL.md) for API endpoints, signatures and tested fields.
 
 ## Auth Flow
 
@@ -69,12 +69,12 @@ There is no token refresh. Neither `bretterer/rivian-python-client` nor `kaedenb
 
 ## Testing New Vehicle State Properties
 
-Probe unknown fields one at a time via `getVehicleState(session, vehicleId, new Set(['fieldName']))`. The API returns `GRAPHQL_VALIDATION_FAILED` for non-existent fields and `null` for fields that exist but have no data. See `.claude/skills/references/vehicle-state-properties.md` for the full confirmed/rejected list.
+Probe unknown fields one at a time via `getVehicleState(session, vehicleId, new Set(['fieldName']))`. The API returns `GRAPHQL_VALIDATION_FAILED` for non-existent fields and `null` for fields that exist but have no data. See `.claude/skills/rivian-api/references/vehicle-state-properties.md` for the full confirmed/rejected list.
 External API docs: `../rivian-api/app/` (local clone of `kaedenbrinkman/rivian-api`).
 
 ## Adding New API Queries
 
-1. Consult `.claude/skills/SKILL.md` for confirmed-working fields and what has already been tested
+1. Consult `.claude/skills/rivian-api/SKILL.md` for confirmed-working fields and what has already been tested
 2. Add an exported function to `src/rivian-api.ts`
 3. Every query goes to the gateway with `authHeaders()`. Rivian retired `/chrg/user/graphql` (404 HTML for every caller, 2026-12-13); its charging queries answer on the gateway
 4. Use `vehicleState(id: $vehicleID)` for vehicle state. The variable is `vehicleID`, not `vehicleId`
