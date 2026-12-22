@@ -45,7 +45,7 @@ Local authentication stores session state in `~/.rivian-mcp/session.json`:
 
 Key headers: `Csrf-Token`, `A-Sess` (appSessionToken), `U-Sess` (userSessionToken).
 
-There is no token refresh. Neither `bretterer/rivian-python-client` nor `kaedenbrinkman/rivian-api` documents a refresh operation for the gateway session, and `refreshToken` is stored but never used. An expired session needs a new sign-in. `gql()` throws `SessionExpiredError` for HTTP 401 and the GraphQL code `UNAUTHENTICATED` (`definite`), and for HTTP 403, 404, a non-JSON 200 or an empty answer (probable). `query()` in `src/tools.ts` turns it into an `isError` result that ends with `QueryContext.signIn`. No error message holds a response body.
+There is no token refresh. Neither `bretterer/rivian-python-client` nor `kaedenbrinkman/rivian-api` documents a refresh operation for the gateway session, and `refreshToken` is stored but never used. An expired session needs a new sign-in. `gql()` throws `SessionExpiredError` for HTTP 401 and the GraphQL code `UNAUTHENTICATED` (`definite`), and for an empty answer (probable). HTTP 403, 404 and a non-JSON 200 are plain errors: the 404 in issue #86 was a retired endpoint, not an expired session. `query()` in `src/tools.ts` turns it into an `isError` result that ends with `QueryContext.signIn`. No error message holds a response body.
 
 ## Environment
 

@@ -1010,7 +1010,7 @@ test('a silent feed with a rejected session clears it', async () => {
   )
 })
 
-test('a silent feed answered by an HTML page keeps the session and says to reconnect', async () => {
+test('a silent feed answered by an HTML page keeps the session and does not blame it', async () => {
   const t = await setup()
   await knownState(t, 10_000)
   rivianAnswers(() => new Response('<html>Not found</html>', { status: 404 }))
@@ -1021,7 +1021,7 @@ test('a silent feed answered by an HTML page keeps the session and says to recon
   assert.equal(status.stale, true)
   assert.equal(
     status.lastError,
-    'No data from Rivian for 11 min. Rivian sent an unexpected response (HTTP 404), which usually means the session expired. Reconnect the Rivian connector to sign in again.',
+    'No data from Rivian for 11 min, and the session check failed: Rivian sent an unexpected response (HTTP 404). It may have blocked the request or moved the endpoint. Try again later.',
   )
   assert.equal(status.lastErrorAt, 10_000 + 11 * MINUTE)
 })

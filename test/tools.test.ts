@@ -128,14 +128,14 @@ const HTML_404 = () =>
     headers: { 'Content-Type': 'text/html' },
   })
 
-test('an HTML 404 from Rivian reads as an expired session in every tool, without the page', async () => {
+test('an HTML 404 from Rivian is not an expired session in any tool, and the page is not shown', async () => {
   const results = await callAll(HTML_404)
   assert.equal(results.size, 7)
   for (const [name, result] of results) {
     assert.equal(result.isError, true, name)
     assert.equal(
       result.content[0].text,
-      'Rivian sent an unexpected response (HTTP 404), which usually means the session expired. Reconnect the Rivian connector.',
+      'Rivian sent an unexpected response (HTTP 404). It may have blocked the request or moved the endpoint. Try again later.',
       name,
     )
     assert.doesNotMatch(result.content[0].text, /<|html/i, name)

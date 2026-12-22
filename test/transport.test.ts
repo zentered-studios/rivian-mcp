@@ -94,8 +94,28 @@ test('only HTTP 401 and UNAUTHENTICATED are definite expiries', async () => {
     ),
     true,
   )
-  assert.equal(await definite(new Response('<html></html>', { status: 404 })), false)
-  assert.equal(await definite(new Response('<html></html>', { status: 403 })), false)
-  assert.equal(await definite(new Response('<html></html>', { status: 200 })), false)
-  assert.equal(await definite(new Response('<html></html>', { status: 503 })), null)
+  for (const status of [200, 403, 404, 503]) {
+    assert.equal(await definite(new Response('<html></html>', { status })), null, `HTTP ${status}`)
+  }
+})
+
+// Rivian retired an endpoint with a 404 HTML page for every caller (issue #86).
+test('HTTP 403, 404 and a page that is not JSON are not reported as an expired session', async () => {
+  for (const [status, body] of [
+    [403, '<html></html>'],
+    [404, '<html></html>'],
+    [404, '{}'],
+    [200, '<html></html>'],
+  ] as const) {
+    mock.method(globalThis, 'fetch', async () => new Response(body, { status }))
+    await assert.rejects(getUserInfo(emptySession()), (err: Error) => {
+      assert.ok(!(err instanceof SessionExpiredError), `HTTP ${status}`)
+      assert.equal(
+        err.message,
+        `Rivian sent an unexpected response (HTTP ${status}). It may have blocked the request or moved the endpoint. Try again later.`,
+      )
+      return true
+    })
+    mock.restoreAll()
+  }
 })
