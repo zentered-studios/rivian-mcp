@@ -6,6 +6,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
@@ -70,5 +71,16 @@ export function saveSession(session: Session): void {
     writeFileSync(fd, JSON.stringify(saved, null, 2))
   } finally {
     closeSync(fd)
+  }
+}
+
+/** Delete the session file. Returns true when a file was deleted. */
+export function clearSession(): boolean {
+  try {
+    unlinkSync(SESSION_FILE)
+    return true
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw err
   }
 }

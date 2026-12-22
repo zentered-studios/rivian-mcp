@@ -25,11 +25,11 @@ Source and tests are TypeScript, run directly by Node's type stripping. Node doe
 | File                | Responsibility                                                                                                             |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `src/mcp-server.ts` | Stdio entry point using MCP SDK v2 and `serveStdio`; registers login and shared query tools. A TTY on stdin runs the CLI.  |
-| `src/cli.ts`        | `ota` and `stats` terminal commands.                                                                                       |
+| `src/cli.ts`        | `ota`, `stats` and `logout` terminal commands.                                                                             |
 | `src/prompt.ts`     | Masked password and OTP input.                                                                                             |
 | `src/tools.ts`      | Seven live query tools shared by stdio and the Worker. `QueryContext` supplies the session and vehicle.                    |
 | `src/rivian-api.ts` | Rivian GraphQL requests. API functions take `Session` first. Schema references come from `bretterer/rivian-python-client`. |
-| `src/session.ts`    | Load, save and expire `~/.rivian-mcp/session.json`.                                                                        |
+| `src/session.ts`    | Load, save, expire and delete `~/.rivian-mcp/session.json`.                                                                |
 | `src/format.ts`     | Human-readable MCP and CLI responses.                                                                                      |
 | `src/ui.ts`         | Terminal colors, progress bars, vehicle diagrams and tables.                                                               |
 

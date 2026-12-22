@@ -4,7 +4,7 @@ import { createInterface } from 'node:readline'
 import { formatOTAStatus, formatVehicleState } from './format.ts'
 import { promptSecret } from './prompt.ts'
 import * as rivian from './rivian-api.ts'
-import { loadSession, saveSession } from './session.ts'
+import { clearSession, loadSession, SESSION_FILE, saveSession } from './session.ts'
 import { c, logo } from './ui.ts'
 
 const session = rivian.emptySession()
@@ -65,14 +65,22 @@ if (!command || command === 'help' || command === '--help' || command === '-h') 
   console.log('')
   console.log(`  ${c.dim('Usage:')} rivian ${c.brand('<command>')}`)
   console.log('')
-  console.log(`  ${c.brand('ota')}     Check software update status`)
-  console.log(`  ${c.brand('stats')}   Show full vehicle state`)
-  console.log(`  ${c.brand('help')}    Show this help message`)
+  console.log(`  ${c.brand('ota')}      Check software update status`)
+  console.log(`  ${c.brand('stats')}    Show full vehicle state`)
+  console.log(`  ${c.brand('logout')}   Delete the saved session`)
+  console.log(`  ${c.brand('help')}     Show this help message`)
   console.log('')
   process.exit(0)
 }
 
 try {
+  if (command === 'logout') {
+    console.log(
+      clearSession() ? `Signed out. Deleted ${SESSION_FILE}` : 'Not signed in. No saved session.',
+    )
+    process.exit(0)
+  }
+
   await ensureAuth()
 
   if (command === 'ota') {

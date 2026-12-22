@@ -23,7 +23,7 @@ Forbidden: `sendVehicleCommand`, `setVehicleName`, `setChargingSchedules`, any w
 | `src/mcp-server.ts`      | Stdio MCP entry point, authentication tools and session restore |
 | `src/tools.ts`           | Live query tools shared by stdio and the Worker                 |
 | `worker/src/recorder.ts` | Durable Object recorder and live websocket subscriptions        |
-| `src/cli.ts`             | CLI - `ota` and `stats` commands                                |
+| `src/cli.ts`             | CLI - `ota`, `stats` and `logout` commands                      |
 | `src/prompt.ts`          | Terminal-only masked password and OTP input                     |
 
 ## API Endpoints
