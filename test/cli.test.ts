@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, beforeEach, test } from 'node:test'
@@ -15,6 +15,7 @@ after(() => rmSync(home, { recursive: true, force: true }))
 beforeEach(() => rmSync(dir, { recursive: true, force: true }))
 
 const SIGNED_IN = { accessToken: 'access', userSessionToken: 'user', authenticated: true }
+const PENDING = { otpToken: 'otp', needsOtp: true, authenticated: false }
 
 function save(session: object) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -42,6 +43,94 @@ function rivian(command: string, answers: object = {}, input = '') {
   )
   return { code: run.status, out: run.stdout, err: run.stderr }
 }
+
+const graphqlError = (code: string, reason?: string) => ({
+  body: { data: null, errors: [{ message: 'Rejected', extensions: { code, reason } }] },
+})
+const LOGIN_OK = {
+  CreateCSRFToken: {
+    body: { data: { createCsrfToken: { csrfToken: 'c', appSessionToken: 'a' } } },
+  },
+  Login: { body: { data: { login: { accessToken: 'new', userSessionToken: 'new-user' } } } },
+}
+
+for (const [name, answer] of [
+  ['HTTP 401', { status: 401, body: 'Unauthorized' }],
+  ['UNAUTHENTICATED', graphqlError('UNAUTHENTICATED')],
+] as const) {
+  test(`a session Rivian rejects with ${name} is cleared, and the next run signs in`, () => {
+    save(SIGNED_IN)
+    const first = rivian('ota', { getUserInfo: answer })
+    assert.equal(first.code, 1)
+    assert.match(first.err, /Error: Rivian session expired\./)
+    assert.match(first.err, /The saved session was removed\. Run the command again to sign in\./)
+    assert.equal(existsSync(file), false)
+
+    const second = rivian('ota', { ...LOGIN_OK, getUserInfo: { body: { data: {} } } })
+    assert.match(second.err, /\[mock\] Login/)
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).accessToken, 'new')
+  })
+}
+
+for (const [name, answer] of [
+  ['a network error', { network: true }],
+  ['HTTP 500', { status: 500, body: '<html></html>' }],
+  ['HTTP 403', { status: 403, body: '<html></html>' }],
+  ['HTTP 404', { status: 404, body: '<html></html>' }],
+  ['a GraphQL server error', graphqlError('INTERNAL_SERVER_ERROR')],
+  ['an empty account', { body: { data: { currentUser: null } } }],
+] as const) {
+  test(`${name} keeps the session and names logout`, () => {
+    save(SIGNED_IN)
+    const before = readFileSync(file, 'utf8')
+    const run = rivian('ota', { getUserInfo: answer })
+    assert.equal(run.code, 1)
+    assert.equal(readFileSync(file, 'utf8'), before)
+    assert.match(
+      run.err,
+      /The saved session was kept\. To sign in from scratch, run "rivian logout"\./,
+    )
+    assert.doesNotMatch(run.err, /Cannot read properties/)
+  })
+}
+
+test('an expired OTP token is cleared, and the next run starts a new sign-in', () => {
+  save(PENDING)
+  const first = rivian(
+    'ota',
+    { LoginWithOTP: graphqlError('UNAUTHENTICATED', 'OTP_TOKEN_EXPIRED') },
+    '123456\n',
+  )
+  assert.equal(first.code, 1)
+  assert.match(first.err, /The pending sign-in was removed\. Run the command again/)
+  assert.equal(existsSync(file), false)
+
+  const second = rivian('ota', { ...LOGIN_OK, getUserInfo: { body: { data: {} } } })
+  assert.match(second.err, /\[mock\] Login\n/)
+})
+
+for (const [name, answer] of [
+  ['a wrong code', graphqlError('BAD_USER_INPUT', 'INVALID_OTP')],
+  ['a network error', { network: true }],
+  ['HTTP 503', { status: 503, body: '' }],
+] as const) {
+  test(`${name} during verification keeps the pending sign-in`, () => {
+    save(PENDING)
+    const before = readFileSync(file, 'utf8')
+    const run = rivian('ota', { LoginWithOTP: answer }, '123456\n')
+    assert.equal(run.code, 1)
+    assert.equal(readFileSync(file, 'utf8'), before)
+    assert.match(run.err, /The pending sign-in was kept\. .*"rivian logout"\./)
+  })
+}
+
+test('a password Rivian rejects does not read as an expired session', () => {
+  const run = rivian('ota', { ...LOGIN_OK, Login: graphqlError('UNAUTHENTICATED') })
+  assert.equal(run.code, 1)
+  assert.match(run.err, /Error: Rivian rejected the sign-in\. Check your email and password\./)
+  assert.doesNotMatch(run.err, /expired|saved session/)
+  assert.equal(existsSync(file), false)
+})
 
 test('logout deletes the saved session without contacting Rivian', () => {
   save(SIGNED_IN)

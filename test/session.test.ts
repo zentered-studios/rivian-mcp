@@ -70,10 +70,18 @@ test('corrupt session file is rejected', () => {
   assert.match(String(error.mock.calls[0].arguments[0]), /Could not read session file/)
 })
 
-test('clearSession deletes the file', () => {
+test('clearSession deletes the file that holds the rejected session', () => {
   const session = { ...emptySession(), accessToken: 'access', userSessionToken: 'user' }
   saveSession(session)
-  assert.equal(clearSession(), true)
+  assert.equal(clearSession(session), true)
   assert.equal(existsSync(SESSION_FILE), false)
   assert.equal(clearSession(), false)
+})
+
+test('clearSession keeps a session another process saved in the meantime', () => {
+  saveSession({ ...emptySession(), accessToken: 'new', userSessionToken: 'new-user' })
+  assert.equal(clearSession({ ...emptySession(), userSessionToken: 'old-user' }), false)
+  assert.equal(clearSession({ ...emptySession(), otpToken: 'old-otp' }), false)
+  assert.equal(existsSync(SESSION_FILE), true)
+  assert.equal(clearSession(), true)
 })

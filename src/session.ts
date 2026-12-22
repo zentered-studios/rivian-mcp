@@ -74,8 +74,18 @@ export function saveSession(session: Session): void {
   }
 }
 
-/** Delete the session file. Returns true when a file was deleted. */
-export function clearSession(): boolean {
+/**
+ * Delete the session file. With `rejected`, delete it only when it still holds that session: the
+ * MCP server shares the file and can save a new sign-in while the CLI waits. Returns true when a
+ * file was deleted.
+ */
+export function clearSession(rejected?: Session): boolean {
+  if (rejected) {
+    const saved = readSessionFile()
+    if (!saved) return false
+    if ((saved.userSessionToken || '') !== rejected.userSessionToken) return false
+    if ((saved.otpToken || '') !== rejected.otpToken) return false
+  }
   try {
     unlinkSync(SESSION_FILE)
     return true
