@@ -143,7 +143,9 @@ for (const [name, answer] of [
 // Root ignores file modes
 const asRoot = process.getuid?.() === 0
 
-test('a failed save after an accepted code does not say to retry the code', { skip: asRoot }, () => {
+test('a failed save after an accepted code does not say to retry the code', {
+  skip: asRoot,
+}, () => {
   save(PENDING)
   chmodSync(file, 0o400)
   const verified = { loginWithOTP: { accessToken: 'new', userSessionToken: 'new-user' } }
