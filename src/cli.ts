@@ -35,6 +35,8 @@ async function ensureAuth() {
     const email = process.env.RIVIAN_EMAIL || (await prompt(`${c.dim('Rivian email:')} `))
     const code = await promptSecret(`${c.dim('Verification code:')} `)
     await rivian.validateOtp(session, email, code)
+    // Rivian accepts a code once, so a failed save must not suggest retrying it
+    saved = null
     saveSession(session)
     saved = 'session'
     return

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, beforeEach, test } from 'node:test'
@@ -139,6 +139,19 @@ for (const [name, answer] of [
     assert.match(run.err, /The pending sign-in was kept\. .*"rivian logout"\./)
   })
 }
+
+// Root ignores file modes
+const asRoot = process.getuid?.() === 0
+
+test('a failed save after an accepted code does not say to retry the code', { skip: asRoot }, () => {
+  save(PENDING)
+  chmodSync(file, 0o400)
+  const verified = { loginWithOTP: { accessToken: 'new', userSessionToken: 'new-user' } }
+  const run = rivian('ota', { LoginWithOTP: { body: { data: verified } } }, '123456\n')
+  assert.equal(run.code, 1)
+  assert.match(run.err, /Error: EACCES/)
+  assert.doesNotMatch(run.err, /retry the code/)
+})
 
 test('a password Rivian rejects does not read as an expired session', () => {
   const run = rivian('ota', { ...LOGIN_OK, Login: graphqlError('UNAUTHENTICATED') })
