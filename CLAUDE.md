@@ -24,7 +24,7 @@ Source and tests are TypeScript, run directly by Node's type stripping. Node doe
 
 | File                | Responsibility                                                                                                             |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `src/mcp-server.ts` | Stdio entry point using MCP SDK v2 and `serveStdio`; registers login and shared query tools. A TTY on stdin runs the CLI.  |
+| `src/mcp-server.ts` | Stdio entry point using MCP SDK v2 and `serveStdio`; registers login and query tools. A TTY or `logout` runs the CLI.      |
 | `src/cli.ts`        | `ota`, `stats` and `logout` terminal commands.                                                                             |
 | `src/prompt.ts`     | Masked password and OTP input.                                                                                             |
 | `src/tools.ts`      | Seven live query tools shared by stdio and the Worker. `QueryContext` supplies the session and vehicle.                    |

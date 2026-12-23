@@ -139,8 +139,9 @@ function createServer() {
 
 // ── Start ─────────────────────────────────────────────────────────────
 
-// A terminal on stdin means a person ran `rivian-mcp`, not an MCP client: run the CLI instead
-if (process.stdin.isTTY) {
+// A terminal on stdin means a person ran `rivian-mcp`, not an MCP client: run the CLI instead.
+// `logout` asks nothing, so it also works from a script.
+if (process.stdin.isTTY || process.argv[2] === 'logout') {
   await import('./cli.ts')
 } else {
   try {

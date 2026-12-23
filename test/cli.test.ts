@@ -161,6 +161,19 @@ test('logout deletes the saved session without contacting Rivian', () => {
   assert.match(second.out, /Not signed in\. No saved session\./)
 })
 
+test('rivian-mcp logout works without a terminal', () => {
+  save(SIGNED_IN)
+  const run = spawnSync(process.execPath, [join(root, 'src/mcp-server.ts'), 'logout'], {
+    encoding: 'utf8',
+    input: '',
+    timeout: 20_000,
+    env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, NO_COLOR: '1' },
+  })
+  assert.equal(run.status, 0)
+  assert.match(run.stdout, /Signed out\. Deleted .*session\.json/)
+  assert.equal(existsSync(file), false)
+})
+
 test('help lists logout', () => {
   assert.match(rivian('help').out, /logout\s+Delete the saved session/)
 })
