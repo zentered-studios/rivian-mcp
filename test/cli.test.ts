@@ -94,6 +94,22 @@ for (const [name, answer] of [
   })
 }
 
+const ACCOUNT = { body: { data: { currentUser: { vehicles: [{ id: 'v1' }] } } } }
+
+for (const [command, answers] of [
+  ['ota', { getOTAUpdateDetails: { body: { data: { getVehicle: null } } } }],
+  ['stats', { GetVehicleState: { body: { data: { vehicleState: null } } } }],
+] as const) {
+  test(`${command} without data for the vehicle fails and names logout`, () => {
+    save(SIGNED_IN)
+    const run = rivian(command, { getUserInfo: ACCOUNT, ...answers })
+    assert.equal(run.code, 1)
+    assert.match(run.err, /Error: Rivian returned no (update data|vehicle state)/)
+    assert.match(run.err, /The saved session was kept\. .*"rivian logout"\./)
+    assert.equal(existsSync(file), true)
+  })
+}
+
 test('an expired OTP token is cleared, and the next run starts a new sign-in', () => {
   save(PENDING)
   const first = rivian(

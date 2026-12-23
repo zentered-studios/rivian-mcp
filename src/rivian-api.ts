@@ -223,6 +223,12 @@ export class SessionExpiredError extends Error {
   }
 }
 
+/** An answer that must be present. Null means the session probably expired. */
+export function required<T>(value: T | null | undefined, what: string): T {
+  if (value === null || value === undefined) throw SessionExpiredError.empty(what)
+  return value
+}
+
 // ── Session state ───────────────────────────────────────────────────
 
 export const emptySession = (): Session => ({

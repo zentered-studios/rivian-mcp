@@ -65,8 +65,7 @@ async function ensureAuth() {
 }
 
 async function resolveVehicleId() {
-  const user = await rivian.getUserInfo(session)
-  if (!user) throw rivian.SessionExpiredError.empty('account data')
+  const user = rivian.required(await rivian.getUserInfo(session), 'account data')
   if (!user.vehicles?.length) throw new Error('No vehicles found on your Rivian account.')
   return user.vehicles[0].id
 }
@@ -123,7 +122,10 @@ try {
 
   if (command === 'ota') {
     const vehicleId = await resolveVehicleId()
-    const data = await rivian.getOTAUpdateDetails(session, vehicleId)
+    const data = rivian.required(
+      await rivian.getOTAUpdateDetails(session, vehicleId),
+      'update data',
+    )
     console.log('')
     console.log(`  ${logo()}`)
     console.log('')
@@ -135,10 +137,11 @@ try {
       rivian.getVehicleState(session, vehicleId),
       rivian.getUserSettings(session).catch(() => null),
     ])
+    const report = formatVehicleState(rivian.required(state, 'vehicle state'), settings)
     console.log('')
     console.log(`  ${logo()}`)
     console.log('')
-    console.log(formatVehicleState(state, settings))
+    console.log(report)
     console.log('')
   } else {
     console.error(c.red(`Unknown command: ${command}`))

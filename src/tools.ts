@@ -46,12 +46,6 @@ export function failureText(err: unknown, signIn: string): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-/** A formatter input that must be present. A null answer means the session probably expired. */
-function required<T>(value: T | null | undefined, what: string): T {
-  if (value === null || value === undefined) throw rivian.SessionExpiredError.empty(what)
-  return value
-}
-
 export function registerQueryTools(server: McpServer, ctx: QueryContext): void {
   // Return query failures as MCP tool errors, never as a raw response body.
   const query = async (run: (session: rivian.Session) => Promise<string>) => {
@@ -78,7 +72,7 @@ export function registerQueryTools(server: McpServer, ctx: QueryContext): void {
     },
     () =>
       query(async (s) =>
-        format.formatUserInfo(required(await rivian.getUserInfo(s), 'account data')),
+        format.formatUserInfo(rivian.required(await rivian.getUserInfo(s), 'account data')),
       ),
   )
 
@@ -120,7 +114,7 @@ export function registerQueryTools(server: McpServer, ctx: QueryContext): void {
           rivian.getVehicleState(s, vehicleId, props),
           needsUnits ? rivian.getUserSettings(s).catch(() => null) : null,
         ])
-        return format.formatVehicleState(required(state, 'vehicle state'), settings)
+        return format.formatVehicleState(rivian.required(state, 'vehicle state'), settings)
       }),
   )
 
@@ -142,7 +136,10 @@ export function registerQueryTools(server: McpServer, ctx: QueryContext): void {
     () =>
       query(async (s) =>
         format.formatOTAStatus(
-          required(await rivian.getOTAUpdateDetails(s, await ctx.vehicleId(s)), 'update data'),
+          rivian.required(
+            await rivian.getOTAUpdateDetails(s, await ctx.vehicleId(s)),
+            'update data',
+          ),
         ),
       ),
   )
@@ -199,7 +196,7 @@ export function registerQueryTools(server: McpServer, ctx: QueryContext): void {
     },
     ({ limit }) =>
       query(async (s) => {
-        const history = required(await rivian.getAllChargingHistory(s), 'charging history')
+        const history = rivian.required(await rivian.getAllChargingHistory(s), 'charging history')
         return format.formatChargingHistory(history.sessions, limit ?? 25, history.failed)
       }),
   )
@@ -240,7 +237,10 @@ export function registerQueryTools(server: McpServer, ctx: QueryContext): void {
     () =>
       query(async (s) =>
         format.formatDriversAndKeys(
-          required(await rivian.getDriversAndKeys(s, await ctx.vehicleId(s)), 'drivers and keys'),
+          rivian.required(
+            await rivian.getDriversAndKeys(s, await ctx.vehicleId(s)),
+            'drivers and keys',
+          ),
         ),
       ),
   )
