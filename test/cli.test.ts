@@ -88,7 +88,7 @@ for (const [name, answer] of [
     assert.equal(readFileSync(file, 'utf8'), before)
     assert.match(
       run.err,
-      /The saved session was kept\. To sign in from scratch, run "rivian logout"\./,
+      /The saved session was kept\. To sign in from scratch, run "npx rivian-mcp logout"\./,
     )
     assert.doesNotMatch(run.err, /Cannot read properties/)
   })
@@ -105,7 +105,7 @@ for (const [command, answers] of [
     const run = rivian(command, { getUserInfo: ACCOUNT, ...answers })
     assert.equal(run.code, 1)
     assert.match(run.err, /Error: Rivian returned no (update data|vehicle state)/)
-    assert.match(run.err, /The saved session was kept\. .*"rivian logout"\./)
+    assert.match(run.err, /The saved session was kept\. .*"npx rivian-mcp logout"\./)
     assert.equal(existsSync(file), true)
   })
 }
@@ -136,7 +136,7 @@ for (const [name, answer] of [
     const run = rivian('ota', { LoginWithOTP: answer }, '123456\n')
     assert.equal(run.code, 1)
     assert.equal(readFileSync(file, 'utf8'), before)
-    assert.match(run.err, /The pending sign-in was kept\. .*"rivian logout"\./)
+    assert.match(run.err, /The pending sign-in was kept\. .*"npx rivian-mcp logout"\./)
   })
 }
 

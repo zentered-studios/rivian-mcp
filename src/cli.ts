@@ -94,8 +94,8 @@ function nextStep(err: rivian.RivianError): string | null {
       : 'The saved session was removed. Run the command again to sign in.'
   }
   return pending
-    ? 'The pending sign-in was kept. Run the command again to retry the code. To start over, run "rivian logout".'
-    : 'The saved session was kept. To sign in from scratch, run "rivian logout".'
+    ? 'The pending sign-in was kept. Run the command again to retry the code. To start over, run "npx rivian-mcp logout".'
+    : 'The saved session was kept. To sign in from scratch, run "npx rivian-mcp logout".'
 }
 
 process.on('SIGINT', () => process.exit(130))
