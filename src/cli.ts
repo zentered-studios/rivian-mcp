@@ -77,17 +77,18 @@ async function resolveVehicleId() {
  */
 function nextStep(err: rivian.RivianError): string | null {
   if (!saved) return null
+  const pending = saved === 'pending'
   const rejected =
     (err instanceof rivian.SessionExpiredError && err.definite) ||
-    (saved === 'pending' && err.reason === 'OTP_TOKEN_EXPIRED')
+    (pending && err.reason === 'OTP_TOKEN_EXPIRED')
   if (rejected) {
     // False means another process saved a new sign-in in the meantime; the next run uses it
     if (!clearSession(session)) return 'Run the command again.'
-    return saved === 'pending'
+    return pending
       ? 'The pending sign-in was removed. Run the command again to get a new code.'
       : 'The saved session was removed. Run the command again to sign in.'
   }
-  return saved === 'pending'
+  return pending
     ? 'The pending sign-in was kept. Run the command again to retry the code. To start over, run "rivian logout".'
     : 'The saved session was kept. To sign in from scratch, run "rivian logout".'
 }

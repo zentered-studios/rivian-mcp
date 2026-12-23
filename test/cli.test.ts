@@ -1,26 +1,26 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, beforeEach, test } from 'node:test'
+import { emptySession, type Session } from '../src/rivian-api.ts'
 
 // The CLI runs as a child process with its own home directory and a mocked fetch.
 const home = mkdtempSync(join(tmpdir(), 'rivian-mcp-cli-'))
-const dir = join(home, '.rivian-mcp')
-const file = join(dir, 'session.json')
+// SESSION_FILE is resolved from the home directory at import time.
+process.env.HOME = home
+process.env.USERPROFILE = home
+const { CONFIG_DIR, saveSession, SESSION_FILE: file } = await import('../src/session.ts')
 const root = join(import.meta.dirname, '..')
 
 after(() => rmSync(home, { recursive: true, force: true }))
-beforeEach(() => rmSync(dir, { recursive: true, force: true }))
+beforeEach(() => rmSync(CONFIG_DIR, { recursive: true, force: true }))
 
-const SIGNED_IN = { accessToken: 'access', userSessionToken: 'user', authenticated: true }
-const PENDING = { otpToken: 'otp', needsOtp: true, authenticated: false }
+const SIGNED_IN = { accessToken: 'access', userSessionToken: 'user' }
+const PENDING = { otpToken: 'otp' }
 
-function save(session: object) {
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
-  writeFileSync(file, JSON.stringify({ ...session, savedAt: Date.now() }), { mode: 0o600 })
-}
+const save = (tokens: Partial<Session>) => saveSession({ ...emptySession(), ...tokens })
 
 function rivian(command: string, answers: object = {}, input = '') {
   const run = spawnSync(

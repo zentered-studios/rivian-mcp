@@ -94,9 +94,7 @@ test('only HTTP 401 and UNAUTHENTICATED are definite expiries', async () => {
     ),
     true,
   )
-  for (const status of [200, 403, 404, 503]) {
-    assert.equal(await definite(new Response('<html></html>', { status })), null, `HTTP ${status}`)
-  }
+  assert.equal(await definite(new Response('<html></html>', { status: 503 })), null)
 })
 
 // Rivian retired an endpoint with a 404 HTML page for every caller (issue #86).

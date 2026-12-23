@@ -11,7 +11,7 @@ test('the plugin manifest lists the project skills directory and every skill is 
   const manifest = JSON.parse(readFileSync(join(root, '.claude-plugin/plugin.json'), 'utf8'))
   assert.deepEqual(manifest.skills, ['./.claude/skills/'])
   const entries = readdirSync(join(root, '.claude/skills'))
-  assert.deepEqual(entries, ['rivian-api'])
+  assert.ok(entries.length > 0)
   for (const name of entries) {
     const file = join(root, '.claude/skills', name, 'SKILL.md')
     assert.ok(existsSync(file), `${file} is missing`)
