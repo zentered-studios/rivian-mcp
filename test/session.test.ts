@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, afterEach, beforeEach, mock, test } from 'node:test'
@@ -8,7 +8,7 @@ import { emptySession } from '../src/rivian-api.ts'
 // SESSION_FILE is resolved from the home directory at import time.
 const home = mkdtempSync(join(tmpdir(), 'rivian-mcp-session-'))
 process.env.HOME = home
-const { loadSession, saveSession, SESSION_FILE } = await import('../src/session.ts')
+const { clearSession, loadSession, saveSession, SESSION_FILE } = await import('../src/session.ts')
 
 after(() => rmSync(home, { recursive: true, force: true }))
 beforeEach(() => rmSync(join(home, '.rivian-mcp'), { recursive: true, force: true }))
@@ -68,4 +68,20 @@ test('corrupt session file is rejected', () => {
   const error = mock.method(console, 'error', () => {})
   assert.equal(loadSession(emptySession()), false)
   assert.match(String(error.mock.calls[0].arguments[0]), /Could not read session file/)
+})
+
+test('clearSession deletes the file that holds the rejected session', () => {
+  const session = { ...emptySession(), accessToken: 'access', userSessionToken: 'user' }
+  saveSession(session)
+  assert.equal(clearSession(session), true)
+  assert.equal(existsSync(SESSION_FILE), false)
+  assert.equal(clearSession(), false)
+})
+
+test('clearSession keeps a session another process saved in the meantime', () => {
+  saveSession({ ...emptySession(), accessToken: 'new', userSessionToken: 'new-user' })
+  assert.equal(clearSession({ ...emptySession(), userSessionToken: 'old-user' }), false)
+  assert.equal(clearSession({ ...emptySession(), otpToken: 'old-otp' }), false)
+  assert.equal(existsSync(SESSION_FILE), true)
+  assert.equal(clearSession(), true)
 })

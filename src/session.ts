@@ -6,6 +6,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
@@ -70,5 +71,26 @@ export function saveSession(session: Session): void {
     writeFileSync(fd, JSON.stringify(saved, null, 2))
   } finally {
     closeSync(fd)
+  }
+}
+
+/**
+ * Delete the session file. With `rejected`, delete it only when it still holds that session: the
+ * MCP server shares the file and can save a new sign-in while the CLI waits. Returns true when a
+ * file was deleted.
+ */
+export function clearSession(rejected?: Session): boolean {
+  if (rejected) {
+    const saved = readSessionFile()
+    if (!saved) return false
+    if ((saved.userSessionToken || '') !== rejected.userSessionToken) return false
+    if ((saved.otpToken || '') !== rejected.otpToken) return false
+  }
+  try {
+    unlinkSync(SESSION_FILE)
+    return true
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw err
   }
 }

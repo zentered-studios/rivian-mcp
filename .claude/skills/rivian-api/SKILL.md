@@ -23,7 +23,7 @@ Forbidden: `sendVehicleCommand`, `setVehicleName`, `setChargingSchedules`, any w
 | `src/mcp-server.ts`      | Stdio MCP entry point, authentication tools and session restore |
 | `src/tools.ts`           | Live query tools shared by stdio and the Worker                 |
 | `worker/src/recorder.ts` | Durable Object recorder and live websocket subscriptions        |
-| `src/cli.ts`             | CLI - `ota` and `stats` commands                                |
+| `src/cli.ts`             | CLI - `ota`, `stats` and `logout` commands                      |
 | `src/prompt.ts`          | Terminal-only masked password and OTP input                     |
 
 ## API Endpoints
@@ -158,15 +158,15 @@ if (myKeys.some((k) => k in state)) {
 
 ## Common Errors
 
-| Error                                               | Cause                                                       | Fix                                                                                            |
-| --------------------------------------------------- | ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `GRAPHQL_VALIDATION_FAILED`                         | Unknown field name or wrong variable name                   | Check `references/vehicle-state-properties.md`; ensure variable is `vehicleID` not `vehicleId` |
-| `Not logged in`                                     | No session / expired session                                | Call `rivian_login` → `rivian_submit_otp`                                                      |
-| `Rivian session expired.`                           | HTTP 401 or `UNAUTHENTICATED`                               | Sign in again; no refresh operation is documented                                              |
-| `Rivian sent an unexpected response (HTTP 404) ...` | HTML or other non-JSON answer, seen with an expired session | Sign in again; `SessionExpiredError` with `definite: false`                                    |
-| `Rivian API unavailable (HTTP 5xx)`                 | Outage page                                                 | Try again later                                                                                |
-| `HTTP 400 Body cannot be empty`                     | JSON serialization issue in shell                           | Use Node.js or proper JSON escaping                                                            |
-| Field leaks into "Other"                            | Missing `printed.add(key)` in formatter                     | Add the key to `printed` in the appropriate section                                            |
+| Error                                               | Cause                                     | Fix                                                                                            |
+| --------------------------------------------------- | ----------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `GRAPHQL_VALIDATION_FAILED`                         | Unknown field name or wrong variable name | Check `references/vehicle-state-properties.md`; ensure variable is `vehicleID` not `vehicleId` |
+| `Not logged in`                                     | No session / expired session              | Call `rivian_login` → `rivian_submit_otp`                                                      |
+| `Rivian session expired.`                           | HTTP 401 or `UNAUTHENTICATED`             | Sign in again; no refresh operation is documented                                              |
+| `Rivian sent an unexpected response (HTTP 404) ...` | HTTP 403, HTTP 404 or a non-JSON 200      | Not a session problem. Check that the endpoint still exists (issue #86)                        |
+| `Rivian API unavailable (HTTP 5xx)`                 | Outage page                               | Try again later                                                                                |
+| `HTTP 400 Body cannot be empty`                     | JSON serialization issue in shell         | Use Node.js or proper JSON escaping                                                            |
+| Field leaks into "Other"                            | Missing `printed.add(key)` in formatter   | Add the key to `printed` in the appropriate section                                            |
 
 ## Additional Resources
 

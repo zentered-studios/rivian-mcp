@@ -24,16 +24,16 @@ Source and tests are TypeScript, run directly by Node's type stripping. Node doe
 
 | File                | Responsibility                                                                                                             |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `src/mcp-server.ts` | Stdio entry point using MCP SDK v2 and `serveStdio`; registers login and shared query tools. A TTY on stdin runs the CLI.  |
-| `src/cli.ts`        | `ota` and `stats` terminal commands.                                                                                       |
+| `src/mcp-server.ts` | Stdio entry point using MCP SDK v2 and `serveStdio`; registers login and query tools. A TTY or `logout` runs the CLI.      |
+| `src/cli.ts`        | `ota`, `stats` and `logout` terminal commands.                                                                             |
 | `src/prompt.ts`     | Masked password and OTP input.                                                                                             |
 | `src/tools.ts`      | Seven live query tools shared by stdio and the Worker. `QueryContext` supplies the session and vehicle.                    |
 | `src/rivian-api.ts` | Rivian GraphQL requests. API functions take `Session` first. Schema references come from `bretterer/rivian-python-client`. |
-| `src/session.ts`    | Load, save and expire `~/.rivian-mcp/session.json`.                                                                        |
+| `src/session.ts`    | Load, save, expire and delete `~/.rivian-mcp/session.json`.                                                                |
 | `src/format.ts`     | Human-readable MCP and CLI responses.                                                                                      |
 | `src/ui.ts`         | Terminal colors, progress bars, vehicle diagrams and tables.                                                               |
 
-Every query tool sets `readOnlyHint: true`. The login tools `rivian_login` and `rivian_submit_otp` do not. Consult [.claude/skills/SKILL.md](.claude/skills/SKILL.md) for API endpoints, signatures and tested fields.
+Every query tool sets `readOnlyHint: true`. The login tools `rivian_login` and `rivian_submit_otp` do not. Consult [.claude/skills/rivian-api/SKILL.md](.claude/skills/rivian-api/SKILL.md) for API endpoints, signatures and tested fields.
 
 ## Auth Flow
 
@@ -45,7 +45,9 @@ Local authentication stores session state in `~/.rivian-mcp/session.json`:
 
 Key headers: `Csrf-Token`, `A-Sess` (appSessionToken), `U-Sess` (userSessionToken).
 
-There is no token refresh. Neither `bretterer/rivian-python-client` nor `kaedenbrinkman/rivian-api` documents a refresh operation for the gateway session, and `refreshToken` is stored but never used. An expired session needs a new sign-in. `gql()` throws `SessionExpiredError` for HTTP 401 and the GraphQL code `UNAUTHENTICATED` (`definite`), and for HTTP 403, 404, a non-JSON 200 or an empty answer (probable). `query()` in `src/tools.ts` turns it into an `isError` result that ends with `QueryContext.signIn`. No error message holds a response body.
+There is no token refresh. Neither `bretterer/rivian-python-client` nor `kaedenbrinkman/rivian-api` documents a refresh operation for the gateway session, and `refreshToken` is stored but never used. An expired session needs a new sign-in. `gql()` throws `SessionExpiredError` for HTTP 401 and the GraphQL code `UNAUTHENTICATED` (`definite`), and for an empty answer (probable). HTTP 403, 404 and a non-JSON 200 are plain errors: the 404 in issue #86 was a retired endpoint, not an expired session. `query()` in `src/tools.ts` turns it into an `isError` result that ends with `QueryContext.signIn`. No error message holds a response body.
+
+The CLI deletes `session.json` only on a `definite` expiry, or on the reason `OTP_TOKEN_EXPIRED` for a pending sign-in. Every other failure keeps the file. `clearSession(session)` deletes it only when it still holds the rejected tokens, because the MCP server writes the same file.
 
 ## Environment
 
@@ -69,12 +71,12 @@ There is no token refresh. Neither `bretterer/rivian-python-client` nor `kaedenb
 
 ## Testing New Vehicle State Properties
 
-Probe unknown fields one at a time via `getVehicleState(session, vehicleId, new Set(['fieldName']))`. The API returns `GRAPHQL_VALIDATION_FAILED` for non-existent fields and `null` for fields that exist but have no data. See `.claude/skills/references/vehicle-state-properties.md` for the full confirmed/rejected list.
+Probe unknown fields one at a time via `getVehicleState(session, vehicleId, new Set(['fieldName']))`. The API returns `GRAPHQL_VALIDATION_FAILED` for non-existent fields and `null` for fields that exist but have no data. See `.claude/skills/rivian-api/references/vehicle-state-properties.md` for the full confirmed/rejected list.
 External API docs: `../rivian-api/app/` (local clone of `kaedenbrinkman/rivian-api`).
 
 ## Adding New API Queries
 
-1. Consult `.claude/skills/SKILL.md` for confirmed-working fields and what has already been tested
+1. Consult `.claude/skills/rivian-api/SKILL.md` for confirmed-working fields and what has already been tested
 2. Add an exported function to `src/rivian-api.ts`
 3. Every query goes to the gateway with `authHeaders()`. Rivian retired `/chrg/user/graphql` (404 HTML for every caller, 2026-12-13); its charging queries answer on the gateway
 4. Use `vehicleState(id: $vehicleID)` for vehicle state. The variable is `vehicleID`, not `vehicleId`

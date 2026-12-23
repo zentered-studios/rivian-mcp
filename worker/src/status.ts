@@ -1,5 +1,5 @@
 // The vehicle status dashboard: live vehicle state to the show_status payload and its text.
-// Pure functions, no I/O. Value strings are from .claude/skills/references/vehicle-state-properties.md.
+// Pure functions, no I/O. Value strings are from .claude/skills/rivian-api/references/vehicle-state-properties.md.
 
 import type {
   OtaStatus,

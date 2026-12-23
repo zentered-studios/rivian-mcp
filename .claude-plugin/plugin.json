@@ -1,7 +1,7 @@
 {
   "name": "rivian-mcp",
   "description": "Rivian MCP development guidance for vehicle state, charging, software updates and the unofficial GraphQL API.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": {
     "name": "Zentered",
     "email": "hi@zentered.co",
@@ -14,5 +14,6 @@
     }
   ],
   "tags": ["rivian", "ev", "vehicle", "mcp", "graphql", "ota"],
+  "skills": ["./.claude/skills/"],
   "repository": "https://github.com/zentered-studios/rivian-mcp"
 }

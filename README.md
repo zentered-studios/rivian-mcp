@@ -122,6 +122,7 @@ The npm package provides a CLI and a local MCP server. Both query your vehicle w
 ```bash
 npx rivian-mcp ota    # software update status
 npx rivian-mcp stats  # full vehicle state
+npx rivian-mcp logout # delete the saved session
 ```
 
 Or install it globally:
@@ -133,6 +134,8 @@ rivian stats
 ```
 
 The CLI reads `RIVIAN_EMAIL` and `RIVIAN_PASSWORD` from the environment, or asks for them. Password and one-time-code prompts require an interactive terminal.
+
+When Rivian rejects the saved session or a pending code expires, the CLI deletes the session and asks you to run the command again. A network or server error keeps it. `logout` deletes `~/.rivian-mcp/session.json` on your machine. It sends nothing to Rivian.
 
 To keep your password out of your shell history, do not put it on the command line. Let the CLI ask for it: the prompt hides what you type.
 
