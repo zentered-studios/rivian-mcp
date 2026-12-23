@@ -83,8 +83,12 @@ function nextStep(err: rivian.RivianError): string | null {
     (err instanceof rivian.SessionExpiredError && err.definite) ||
     (pending && err.reason === 'OTP_TOKEN_EXPIRED')
   if (rejected) {
-    // False means another process saved a new sign-in in the meantime; the next run uses it
-    if (!clearSession(session)) return 'Run the command again.'
+    try {
+      // False means another process saved a new sign-in in the meantime; the next run uses it
+      if (!clearSession(session)) return 'Run the command again.'
+    } catch (e) {
+      return `Could not delete ${SESSION_FILE}: ${(e as Error).message}. Delete it, then run the command again.`
+    }
     return pending
       ? 'The pending sign-in was removed. Run the command again to get a new code.'
       : 'The saved session was removed. Run the command again to sign in.'

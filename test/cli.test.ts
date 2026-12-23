@@ -153,6 +153,19 @@ test('a failed save after an accepted code does not say to retry the code', { sk
   assert.doesNotMatch(run.err, /retry the code/)
 })
 
+test('a rejected session that cannot be deleted names the file', { skip: asRoot }, () => {
+  save(SIGNED_IN)
+  chmodSync(CONFIG_DIR, 0o500)
+  try {
+    const run = rivian('ota', { getUserInfo: { status: 401, body: 'Unauthorized' } })
+    assert.equal(run.code, 1)
+    assert.match(run.err, /Could not delete .*session\.json: EACCES.* Delete it, then run/)
+    assert.doesNotMatch(run.err, /\n {4}at /)
+  } finally {
+    chmodSync(CONFIG_DIR, 0o700)
+  }
+})
+
 test('a password Rivian rejects does not read as an expired session', () => {
   const run = rivian('ota', { ...LOGIN_OK, Login: graphqlError('UNAUTHENTICATED') })
   assert.equal(run.code, 1)
