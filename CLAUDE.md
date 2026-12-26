@@ -6,16 +6,20 @@
 
 ## Commands
 
+This repo installs with vlt 1.10.1, not npm. `vlt-lock.json` is the lockfile. Install with `vlt ci && vlt build`. Add a package with `vlt install <name>` (`-D` for a dev dependency). Without a global vlt, write `npx -y vlt@1.10.1` for `vlt`. `vlt.json` installs from registry.npmjs.org and turns vlt telemetry off: keep both. Never run `npm install`: it ignores `vlt-lock.json` and writes `package-lock.json`. `vlt run` sets `FORCE_COLOR=1`, so strip color codes in tests that match output.
+
+The `prepack` script stays on `npm run build`: the release job publishes with npm and has no global vlt.
+
 ```sh
-npm run typecheck && npm run lint && npm test   # full local gate
+vlt run typecheck && vlt run lint && vlt run test # full local gate
 node --test test/format.test.ts                 # one test file
-npm run format                                  # biome check --write
-npm run build                                   # bundle src/ into dist/ (prepack runs it)
-npm start                                       # run the MCP server from source
-npm run worker:dev                              # wrangler dev; optional .dev.vars can pin RIVIAN_EMAIL
-npm run worker:types                            # regenerate worker/worker-configuration.d.ts after wrangler.jsonc changes
-npm run gen:topic-schemas                       # regenerate worker/src/topic-schemas.ts from worker/proto
-npx wrangler deploy --dry-run                   # build the Worker without deploying
+vlt run format                                  # biome check --write
+vlt run build                                   # bundle src/ into dist/ (prepack runs it)
+vlt run start                                   # run the MCP server from source
+vlt run worker:dev                              # wrangler dev; optional .dev.vars can pin RIVIAN_EMAIL
+vlt run worker:types                            # regenerate worker/worker-configuration.d.ts after wrangler.jsonc changes
+vlt run gen:topic-schemas                       # regenerate worker/src/topic-schemas.ts from worker/proto
+vlt exec -- wrangler deploy --dry-run           # build the Worker without deploying
 ```
 
 Source and tests are TypeScript, run directly by Node's type stripping. Node does not strip types inside `node_modules`, so the published package ships the esbuild bundle in `dist/`.
@@ -108,7 +112,7 @@ The `vehicleState` subscription asks for GPS and the four door lock fields. Rivi
 
 `topics.ts` lists every Parallax read topic upstream registers a decoder for: 75 in `ALL_TOPICS`. 68 (`TOPIC_RVMS`) get their own `ParallaxMessages` subscription with id `px:<rvm>:<vehicleId>`, so a rejected topic cannot take the others down. GNSS, odometer and power (`main: true`) arrive on the main subscription (id = vehicle id, `RVMS`); `onParallax` copies them into `topic_samples` before the drive and power handling. The 4 charging topics stay in `charge_samples`; `tableFor(rvm)` names the table. No topic is subscribed twice, and command topics never are. `topic_samples` gets one row per change: the raw base64 `payload`, plus `data` JSON for live-confirmed fields only (`decodeTopic`). A row needs a payload unlike the last stored one, at least `minMs` away in either direction: topics such as `device_table.vas_keyper.devices` send one message per item, each with its own timestamp. Replays hit the primary key and use none of the budget. GNSS and `vehicle.network.state` keep at most one row per 5 minutes, 17 topics one a minute, and `charging_graph_global` one per 10 minutes. The 60-second alarm writes the newest held-back change. Each vehicle and topic stores at most 120 rows an hour (`MAX_ROWS_PER_HOUR`). Write errors go to `lastError` and never reach drive, charging or power recording. A topic answered with `GRAPHQL_VALIDATION_FAILED` or `BAD_USER_INPUT` is left out until the object restarts; other failures retry on the next connection. Topic failures show in the `Extra topics:` line of `recorder_status`, not in `lastError`.
 
-The topic tools decode topic rows at read time. `worker/proto/` holds upstream's read protos (MIT). `npm run gen:topic-schemas` regenerates `topic-schemas.ts` from them, and a test fails when the committed file differs. Each sample has `confirmed` (live-checked values with units in the key, or null), `fields` and `field_notes`. `fields` (`topic-present.ts`) uses the upstream proto names with the unit appended to the key, short enum labels and ISO UTC times; `topic-meta.ts` holds the units, epochs and notes per field, and a title per topic for `list_topics`. `field_notes` names each field that upstream does not describe (`unknown_<n>`, `field_<n>`) or that is unconfirmed, such as tire `validity`. With `include_payload`, `upstream_fields` holds the raw upstream decode. Keep `confirmed` and `fields` labeled: `fields` is upstream meaning, not verified here. The tables hold saved places, navigation, every driver's keys with credential material, Wi-Fi and MAC addresses and the driver profile. The topic tools return them in full, except key credential bytes, which show as `<N bytes>` unless `include_payload` is set. `registerTools` calls `registerTopicTools` and `registerMetricTools` last.
+The topic tools decode topic rows at read time. `worker/proto/` holds upstream's read protos (MIT). `vlt run gen:topic-schemas` regenerates `topic-schemas.ts` from them, and a test fails when the committed file differs. Each sample has `confirmed` (live-checked values with units in the key, or null), `fields` and `field_notes`. `fields` (`topic-present.ts`) uses the upstream proto names with the unit appended to the key, short enum labels and ISO UTC times; `topic-meta.ts` holds the units, epochs and notes per field, and a title per topic for `list_topics`. `field_notes` names each field that upstream does not describe (`unknown_<n>`, `field_<n>`) or that is unconfirmed, such as tire `validity`. With `include_payload`, `upstream_fields` holds the raw upstream decode. Keep `confirmed` and `fields` labeled: `fields` is upstream meaning, not verified here. The tables hold saved places, navigation, every driver's keys with credential material, Wi-Fi and MAC addresses and the driver profile. The topic tools return them in full, except key credential bytes, which show as `<N bytes>` unless `include_payload` is set. `registerTools` calls `registerTopicTools` and `registerMetricTools` last.
 
 `metrics.ts` names 33 metrics with units in the name, such as `range_km`, `tire_fl_bar` and `parked_24h_kwh`. Each has a `source`: `confirmed` against live payloads, or `upstream` meaning only. After each new `topic_samples` row, `storeTopic` writes its metric rows to the `metrics` table (migration `0006`) at the row's `ts`, with `INSERT OR IGNORE`. `parked_energy_distributions` is the exception: it stores every raw change, and its metric rows sit at `floor(ts / 600000) * 600000` with the latest row of that 10-minute bucket, written with `INSERT OR REPLACE` live and in the backfill, so both paths give the same rows. The 4 charging topics get no metric rows: the `metric_values` view and the metric tools read their values from `charge_samples` JSON. `metric_daily` aggregates `metric_values` per UTC day. A metric write failure goes to `lastError` as `Metric write failed (<rvm>)`, stores `metricsRepairFrom` and never touches topic, drive, charging or lock and power rows. The 60-second alarm backfills from `topic_samples`, 200 source rows per tick, at most `METRICS_DAILY_CAP` (30,000) metric rows per UTC day, with a cursor in Recorder storage. It runs when `METRICS_VERSION` changes and after a write failure. `recorder_status` shows `Metrics: version N, backfill done|running|paused (daily cap)` when the Recorder reports it; an older Recorder reports nothing and the line is left out. Rule: a change to how a metric value is computed bumps `METRICS_VERSION`, which rebuilds every row. A renamed or removed metric also ships a migration that deletes its old rows.
 
@@ -124,7 +128,7 @@ Close code 4420 reconnects after 2 seconds. Codes 4401 and 4403, the close reaso
 | `parked.ts`                  | Split parked time by lock or awake state and charging; delivered, pack and drain kW. Pure.          |
 | `parked-answer.ts`           | Answer locked against unlocked from the buckets and write the tool text. Pure.                      |
 | `topics.ts`                  | Recorded Parallax topics, table routing, write policy and confirmed decoders. Pure.                 |
-| `topic-schemas.ts`           | Field table per topic, generated from `worker/proto` by `npm run gen:topic-schemas`. Do not edit.   |
+| `topic-schemas.ts`           | Field table per topic, generated from `worker/proto` by `vlt run gen:topic-schemas`. Do not edit.   |
 | `topic-decode.ts`            | Decode topic payloads at read time into `confirmed` values and upstream `fields`. Pure.             |
 | `topic-meta.ts`              | Topic titles, and units, epochs and notes per field for the topic tools. Pure.                      |
 | `topic-present.ts`           | Readable topic fields: unit keys, enum labels, ISO times and field notes. Pure.                     |

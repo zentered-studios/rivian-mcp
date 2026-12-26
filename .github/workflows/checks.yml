@@ -12,12 +12,11 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "24.x"
-          cache: npm
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm run lint
-      - run: npm test
-      - run: npm run build
-      - run: npx wrangler deploy --dry-run
+      - run: npx -y vlt@1.10.1 ci && npx -y vlt@1.10.1 build
+      - run: npx -y vlt@1.10.1 run typecheck
+      - run: npx -y vlt@1.10.1 run lint
+      - run: npx -y vlt@1.10.1 run test
+      - run: npx -y vlt@1.10.1 run build
+      - run: npx -y vlt@1.10.1 exec -- wrangler deploy --dry-run
         env:
           WRANGLER_SEND_METRICS: "false"

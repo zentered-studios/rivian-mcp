@@ -6,7 +6,8 @@ on:
       - "worker/src/**"
       - "scripts/**"
       - "package.json"
-      - "package-lock.json"
+      - "vlt-lock.json"
+      - "vlt.json"
       - ".github/workflows/tdqs.yml"
   push:
     branches: [main]
@@ -15,7 +16,8 @@ on:
       - "worker/src/**"
       - "scripts/**"
       - "package.json"
-      - "package-lock.json"
+      - "vlt-lock.json"
+      - "vlt.json"
       - ".github/workflows/tdqs.yml"
 permissions:
   contents: read
@@ -32,10 +34,9 @@ jobs:
         with:
           # The repo runs TypeScript through Node type stripping, which needs Node 24. mcp-tdqs needs 22+.
           node-version: "24.x"
-          cache: npm
-      - run: npm ci
-      - run: npm run build
-      - run: npm run tdqs:worker-tools -- "$RUNNER_TEMP/tools-worker.json"
+      - run: npx -y vlt@1.10.1 ci && npx -y vlt@1.10.1 build
+      - run: npx -y vlt@1.10.1 run build
+      - run: npx -y vlt@1.10.1 run tdqs:worker-tools -- "$RUNNER_TEMP/tools-worker.json"
       - name: Lint stdio server tools
         run: npx -y "$MCP_TDQS" lint --command "node ./dist/mcp-server.js" --fail-on warning
       - name: Lint Worker tools

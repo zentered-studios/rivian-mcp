@@ -24,7 +24,7 @@ jobs:
         with:
           node-version: "26.x"
           registry-url: "https://registry.npmjs.org"
-      - run: npm ci
+      - run: npx -y vlt@1.10.1 ci && npx -y vlt@1.10.1 build
       - run: npx semantic-release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
