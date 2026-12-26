@@ -1,0 +1,8 @@
+{
+  "config": {
+    "telemetry": false,
+    "registries": {
+      "npm": "https://registry.npmjs.org/"
+    }
+  }
+}

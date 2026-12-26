@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, mock, test } from 'node:test'
+import { stripVTControlCharacters } from 'node:util'
 import type { McpServer } from '@modelcontextprotocol/server'
 import { emptySession } from '../src/rivian-api.ts'
 import { registerQueryTools } from '../src/tools.ts'
@@ -269,7 +270,8 @@ test('rivian_get_vehicle_state labels range with the account distance unit', asy
   })
   const result = await toolHandler('rivian_get_vehicle_state')({})
   assert.equal(result.isError, undefined)
-  assert.match(result.content[0].text, /Range\S*\s+\S*300\S* mi$/m)
+  // `vlt run` sets FORCE_COLOR, so the text holds color codes.
+  assert.match(stripVTControlCharacters(result.content[0].text), /Range\s+300 mi$/m)
   assert.deepEqual(seen.sort(), ['GetVehicleState', 'getUserSettings'])
 })
 

@@ -199,17 +199,17 @@ If you are thinking about getting a Rivian, my referral code gets you benefits o
 ```sh
 git clone https://github.com/zentered-studios/rivian-mcp.git
 cd rivian-mcp
-npm ci
-npm run typecheck
-npm run lint
-npm test
-npm run build
-npx wrangler deploy --dry-run
+vlt ci && vlt build
+vlt run typecheck
+vlt run lint
+vlt run test
+vlt run build
+vlt exec -- wrangler deploy --dry-run
 ```
 
-Use Node.js 24 or newer. Tests use fixtures, mocked requests and an in-memory SQLite database; they do not need Rivian credentials or a Cloudflare account. The dry run builds the Worker and embedded views without deploying.
+Use Node.js 24 or newer. The repository installs with [vlt](https://docs.vlt.io) 1.10.1; `vlt-lock.json` is the lockfile. Without a global vlt, write `npx -y vlt@1.10.1` for `vlt`. Tests use fixtures, mocked requests and an in-memory SQLite database; they do not need Rivian credentials or a Cloudflare account. The dry run builds the Worker and embedded views without deploying.
 
-For local Worker development, run `npm run worker:dev` and apply the schema with `npx wrangler d1 migrations apply DB --local`. No `.dev.vars` file is required. To pin the owner, create an ignored `.dev.vars` containing `RIVIAN_EMAIL="you@example.com"`. Hosted AI connectors need a publicly reachable HTTPS Worker; localhost is for development.
+For local Worker development, run `vlt run worker:dev` and apply the schema with `vlt exec -- wrangler d1 migrations apply DB --local`. No `.dev.vars` file is required. To pin the owner, create an ignored `.dev.vars` containing `RIVIAN_EMAIL="you@example.com"`. Hosted AI connectors need a publicly reachable HTTPS Worker; localhost is for development.
 
 Register live queries in `src/tools.ts` and local login tools in `src/mcp-server.ts`. Recorder tools belong in `worker/src/mcp.ts`; embedded views belong in `worker/ui/`. Add a regression test for behavior changes. Rivian access must remain read-only apart from authentication.
 

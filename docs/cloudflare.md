@@ -237,9 +237,9 @@ If you would rather not use GitHub or the browser, you need [Node.js 24](https:/
 ```sh
 git clone https://github.com/zentered-studios/rivian-mcp.git
 cd rivian-mcp
-npm ci
+npx -y vlt@1.10.1 ci && npx -y vlt@1.10.1 build
 npx wrangler login
 npm run deploy
 ```
 
-`npm run deploy` creates the storage on the first run, deploys, and sets up the database. Answer `y` if it asks. To update later, run `git pull`, `npm ci` and `npm run deploy` again.
+`npm run deploy` creates the storage on the first run, deploys, and sets up the database. Answer `y` if it asks. To update later, run `git pull`, `npx -y vlt@1.10.1 ci && npx -y vlt@1.10.1 build` and `npm run deploy` again.
