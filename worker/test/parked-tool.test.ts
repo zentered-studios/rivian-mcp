@@ -133,18 +133,18 @@ test('get_parked_energy compares locked and unlocked drain', async () => {
       charging: false,
       metric: 'drain',
       kind: 'lock',
-      locked: { kw: 0.046, error_kw: 0.012, hours: 12 },
-      unlocked: { kw: 0.023, error_kw: 0.023, hours: 6 },
+      locked: { kw: 0.046, error_kw: 0.116, hours: 12 },
+      unlocked: { kw: 0.023, error_kw: 0.233, hours: 6 },
       baseline: null,
       difference: {
         kw: -0.023,
-        error_kw: 0.035,
+        error_kw: 0.26,
         measurable: false,
         kwh_per_12h: -0.28,
         kwh_per_day: -0.55,
       },
-      // 0.283 / (12 + H) + 0.277 / (6 + H) reaches 0.023 kW at 16 h.
-      more_hours: { hours: 16, bound_kw: 0.023 },
+      // One more 1.4 kWh stretch per side, root sum of squares: 0.1305 kW at 13 h, 0.1246 at 14 h.
+      more_hours: { hours: 14, bound_kw: 0.13 },
     },
   ])
   assert.deepEqual(answer?.missing, [
@@ -172,8 +172,8 @@ test('get_parked_energy rates awake and asleep time', async () => {
       b.drain_kw,
       b.pack_error_kw,
     ]),
-    // 0.5 % of 139 kWh over 18 h, one 0.139 kWh step.
-    [['asleep', false, 24, 18, 0.039, 0.008]],
+    // 0.5 % of 139 kWh over 18 h, one stretch: 1.005 % of the pack.
+    [['asleep', false, 24, 18, 0.039, 0.078]],
   )
 })
 
