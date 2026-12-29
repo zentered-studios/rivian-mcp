@@ -304,6 +304,10 @@ test('a session that opens without a counter value starts from zero', () => {
   assert.equal(delivered([null, null, null, 0.1, 0.1, 0.2]), 0.2)
 })
 
+test('a run that opens mid-session without a counter value takes the first value as baseline', () => {
+  assert.equal(delivered([null, 8, 8.1, 8.3]), 0.3)
+})
+
 test('errors of separate stretches combine as the root of the sum of squares', () => {
   // Four locked stretches over 27 h: twice the error of one, 1.005 % of 140 kWh, not four times.
   const { buckets, stretchErrorKwh } = parkedEnergy(scenario())

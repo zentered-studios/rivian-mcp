@@ -332,10 +332,12 @@ function accumulate(
     let top: number | null = null
     let lastTs = 0
     for (const sample of run) {
-      // A run that opens without a value is a new session at 0; later gaps are skipped.
+      // A run that opens without a value is a new session at 0. A first value over RESET_DROP_KWH
+      // means the run opened mid-session: that value is the baseline, not energy. In 38 recorded
+      // runs, 28 open without a value, all then read 0.1, and no value is missing later in a run.
       const total: number | null = sample.totalKwh ?? (top === null ? 0 : null)
       if (total === null) continue
-      const added = counterStep(top, total)
+      const added = top === 0 && total > RESET_DROP_KWH ? 0 : counterStep(top, total)
       if (top !== null && added > 0) {
         const span = sample.ts - lastTs
         for (const { segment, ms } of overlaps(chosen, lastTs, sample.ts)) {
