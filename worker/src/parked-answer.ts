@@ -3,7 +3,8 @@
 //
 // A comparison needs a rate on both sides in the same charging state: overhead (delivered minus
 // pack gain) while charging, drain (pack loss) while not. The difference carries the sum of the
-// two SoC bounds and is measurable only when it is larger than that sum. With one side rated, it
+// two SoC bounds and is measurable only when it is larger than that sum. The bounds cover SoC
+// rounding, not the error of the vehicle's SoC estimate, and the text says so. With one side rated, it
 // is compared against time with no lock record, which mixes locked and unlocked: a baseline,
 // never a locked-against-unlocked result. Awake (ready or go) against asleep (sleep or standby)
 // follows the same rules.
@@ -131,6 +132,8 @@ const AWAKE_POWER: Record<'awake' | 'asleep', PowerBucket[]> = {
   awake: ['ready', 'go'],
   asleep: ['sleep', 'standby'],
 }
+const ROUNDING_NOTE =
+  '"+/-" covers SoC rounding only. The vehicle\'s SoC estimate can be off by more, so a difference just above it is not proof.'
 const GROUP_TEXT = { awake: 'awake (ready or go)', asleep: 'asleep (sleep or standby)' }
 
 const round = (n: number, digits: number) => Number(n.toFixed(digits))
@@ -232,7 +235,7 @@ export function parkedAnswer(result: ParkedEnergy): ParkedAnswer {
       )
       if (more) {
         sections.push(
-          `  About ${more.hours} h more on each side, each in one unbroken stretch, would bring the bound to ${kw(more.boundKw)}.`,
+          `  About ${more.hours} h more on each side, each in one unbroken stretch, would bring the rounding bound to ${kw(more.boundKw)}.`,
         )
       }
       continue
@@ -301,6 +304,7 @@ export function parkedAnswer(result: ParkedEnergy): ParkedAnswer {
     lines.push(`No locked-against-unlocked answer yet: ${onlyOne.join('; ')}.`)
   }
   lines.push(...sections)
+  if (sections.length > 0) lines.push(ROUNDING_NOTE)
   if (!noLockData && missing.length > 0) {
     lines.push(
       'Missing for a locked-against-unlocked answer:',
@@ -484,6 +488,11 @@ export function describeParked(
       const drain =
         b.drainKw === null ? ', too little for a rate' : `: drain ${kw(b.drainKw)}${error}`
       lines.push(`  Pack ${pack}${drain}.`)
+      if (b.jumpKwh > 0) {
+        lines.push(
+          `  Left out: ${b.jumpKwh.toFixed(2)} kWh of SoC jumps. The car was not charging, so the vehicle corrected its SoC estimate.`,
+        )
+      }
     }
   }
   if (folded.length > 0) {
@@ -494,7 +503,7 @@ export function describeParked(
   }
   lines.push(
     '',
-    `Rates need ${MIN_RATE_HOURS} h of battery sample coverage. "+/-" is the bound from the ${SOC_STEP_PCT} % SoC resolution; a difference adds the two bounds. Battery intervals that span a drive or a change of the bucket's state (lock or power, and charging) are left out of its pack figures.`,
+    `Rates need ${MIN_RATE_HOURS} h of battery sample coverage. "+/-" is the rounding bound of the ${SOC_STEP_PCT} % SoC steps; a difference adds the two bounds. Battery intervals that span a drive or a change of the bucket's state (lock or power, and charging) are left out of its pack figures.`,
   )
   return lines.join('\n')
 }

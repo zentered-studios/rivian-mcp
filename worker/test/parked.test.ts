@@ -122,6 +122,7 @@ test('parked energy splits garage time by lock state and charging', () => {
       drainKw: 0.052,
       // Four unbroken runs of intervals, one 0.14 kWh step each, over 27 h.
       packErrorKw: 0.021,
+      jumpKwh: 0,
     },
     {
       lock: 'locked',
@@ -136,6 +137,7 @@ test('parked energy splits garage time by lock state and charging', () => {
       overheadKw: 0.21,
       drainKw: null,
       packErrorKw: 0.023,
+      jumpKwh: 0,
     },
     {
       lock: 'unlocked',
@@ -150,6 +152,7 @@ test('parked energy splits garage time by lock state and charging', () => {
       overheadKw: null,
       drainKw: 0.14,
       packErrorKw: 0.07,
+      jumpKwh: 0,
     },
   ])
   assert.equal(canCompare(result), true)
@@ -229,6 +232,7 @@ test('awake and asleep time get their own rates, across lock states', () => {
       overheadKw: 0.21,
       drainKw: null,
       packErrorKw: 0.023,
+      jumpKwh: 0,
     },
     {
       state: 'asleep',
@@ -244,6 +248,7 @@ test('awake and asleep time get their own rates, across lock states', () => {
       drainKw: 0.058,
       // Three unbroken runs, one 0.14 kWh step each, over 29 h.
       packErrorKw: 0.014,
+      jumpKwh: 0,
     },
   ])
 })
@@ -292,6 +297,42 @@ test('a real counter reset adds the new session from zero', () => {
 test('a missing counter value neither resets nor adds', () => {
   assert.equal(delivered([5, null, 5.3]), 0.3)
   assert.equal(delivered([5, null, null, 5.2, 5.4]), 0.4)
+})
+
+test('a session that opens without a counter value starts from zero', () => {
+  // The payload omits 0: 28 of 38 recorded sessions open this way, 0.1 three minutes later.
+  assert.equal(delivered([null, null, null, 0.1, 0.1, 0.2]), 0.2)
+})
+
+test('a SoC jump while not charging is a corrected estimate, not energy', () => {
+  // Plugged in near a 70 % limit: 68 % reads 70 % after 77 s, 2.8 kWh that no charger delivered.
+  const battery = [
+    soc(H, 68.1),
+    soc(4 * H, 68),
+    soc(4 * H + 77_000, 70),
+    soc(8 * H, 70),
+    soc(9 * H, 69.9),
+  ]
+  const result = parkedEnergy({ ...scenario(), breakdown: [], battery })
+  const parked = result.buckets.find((b) => b.lock === 'locked')
+  assert.equal(parked?.jumpKwh, 2.8)
+  assert.equal(parked?.packKwh, -0.28)
+  assert.equal(parked?.drainKw, 0.035)
+  assert.match(
+    describeParked(result, () => null),
+    /Left out: 2\.80 kWh of SoC jumps\./,
+  )
+
+  // Steps of 0.2 % stay in: SoC wanders that much at rest.
+  const wander = [soc(H, 70), soc(5 * H, 70.2), soc(9 * H, 70)]
+  const rest = parkedEnergy({ ...scenario(), breakdown: [], battery: wander }).buckets[0]
+  assert.deepEqual([rest.jumpKwh, rest.packKwh], [0, 0])
+})
+
+test('a SoC rise of any size counts while charging', () => {
+  const result = parkedEnergy({ ...scenario(), battery: [soc(2 * H, 50), soc(8 * H, 54.5)] })
+  const charging = result.buckets.find((b) => b.charging)
+  assert.deepEqual([charging?.jumpKwh, charging?.packKwh], [0, 6.3])
 })
 
 test('a parked gap with a 2 km odometer jump is left out as unrecorded driving', () => {

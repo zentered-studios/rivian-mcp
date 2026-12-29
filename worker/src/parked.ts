@@ -11,11 +11,14 @@
 //
 // Delivered energy sums the increases of the session counter `totalKwh` above its highest value so
 // far in the run. The counter jitters 0.1 kWh backward mid-session; only a drop of more than
-// RESET_DROP_KWH is a new session, which adds its value from zero. Pack energy is SoC times pack
+// RESET_DROP_KWH is a new session, which adds its value from zero. The payload omits a counter of 0,
+// so a run that opens without a value starts from zero. Pack energy is SoC times pack
 // capacity. SoC has a resolution of 0.1 % (about 0.14 kWh on a 139 kWh pack) and arrives every 2-10
 // minutes while charging, hours apart while asleep, so a pack figure uses whole intervals between
 // two battery samples. An interval counts only when one bucket and one parked stretch cover it
 // completely; one that spans a drive or a change of lock or charging state is left out.
+// While not charging, an interval where SoC rises by SOC_JUMP_PCT or more is the vehicle correcting
+// its SoC estimate, not energy. It is left out of the pack figures and its kWh are in `jumpKwh`.
 // Awake buckets apply the same rules by power state instead of lock state: awake is ready or go,
 // asleep is sleep or standby, and time with an unknown power state gets no awake bucket.
 
@@ -34,6 +37,13 @@ export const CHARGE_GAP_MS = 10 * 60_000
 export const MIN_RATE_HOURS = 2
 /** SoC resolution in percent. */
 export const SOC_STEP_PCT = 0.1
+/**
+ * A parked vehicle that is not charging gains no energy, so a SoC rise this large is a correction of
+ * the estimate. Recorded 2026-11-29 to 2026-12-28: four corrections of 0.7 to 2.0 % (up to 2.8 kWh)
+ * within six minutes of plugging in or waking up near the charge limit. Every other rise while
+ * parked and not charging was 0.2 % or less.
+ */
+export const SOC_JUMP_PCT = 0.5
 /**
  * A counter drop larger than this is a new session; a smaller one is jitter. Observed jitter
  * is 0.1 kWh (seven drops, 2026-11-16 to 2026-11-29), so a test on the new value being small
@@ -124,8 +134,13 @@ export interface RateFields {
   overheadKw: number | null
   /** Average pack loss while not charging. */
   drainKw: number | null
-  /** Bound on packKw from the SoC resolution: one step per run of covered intervals. */
+  /**
+   * Bound on packKw from SoC rounding only: one step per run of covered intervals. The error of the
+   * vehicle's SoC estimate is not in it.
+   */
   packErrorKw: number | null
+  /** SoC corrections while not charging, in kWh; not in packKwh. See SOC_JUMP_PCT. */
+  jumpKwh: number
 }
 
 export interface ParkedBucket extends RateFields {
@@ -187,6 +202,7 @@ interface Totals {
   packKwh: number
   packMs: number
   errorKwh: number
+  jumpKwh: number
 }
 
 export function parkedEnergy(input: ParkedInput): ParkedEnergy {
@@ -278,7 +294,15 @@ function accumulate(
   const totalsFor = (key: string) => {
     let t = totals.get(key)
     if (!t) {
-      t = { hours: 0, powerHours: {}, deliveredKwh: 0, packKwh: 0, packMs: 0, errorKwh: 0 }
+      t = {
+        hours: 0,
+        powerHours: {},
+        deliveredKwh: 0,
+        packKwh: 0,
+        packMs: 0,
+        errorKwh: 0,
+        jumpKwh: 0,
+      }
       totals.set(key, t)
     }
     return t
@@ -297,8 +321,10 @@ function accumulate(
     let top: number | null = null
     let lastTs = 0
     for (const sample of run) {
-      if (sample.totalKwh === null) continue
-      const added = counterStep(top, sample.totalKwh)
+      // A run that opens without a value is a new session at 0; later gaps are skipped.
+      const total: number | null = sample.totalKwh ?? (top === null ? 0 : null)
+      if (total === null) continue
+      const added = counterStep(top, total)
       if (top !== null && added > 0) {
         const span = sample.ts - lastTs
         for (const { segment, ms } of overlaps(chosen, lastTs, sample.ts)) {
@@ -306,10 +332,7 @@ function accumulate(
           if (key !== null) totalsFor(key).deliveredKwh += (added * ms) / span
         }
       }
-      top =
-        top === null || top - sample.totalKwh > RESET_DROP_KWH
-          ? sample.totalKwh
-          : Math.max(top, sample.totalKwh)
+      top = top === null || top - total > RESET_DROP_KWH ? total : Math.max(top, total)
       lastTs = sample.ts
     }
   }
@@ -333,7 +356,12 @@ function accumulate(
       continue
     }
     const t = totalsFor(key)
-    t.packKwh += ((b.socPct - a.socPct) / 100) * pack
+    const changeKwh = ((b.socPct - a.socPct) / 100) * pack
+    if (!covered[0].segment.charging && b.socPct - a.socPct >= SOC_JUMP_PCT) {
+      t.jumpKwh += changeKwh
+      continue
+    }
+    t.packKwh += changeKwh
     t.packMs += b.ts - a.ts
     // Within one unbroken run of intervals the steps telescope: one step of error per run.
     if (chainEnd !== a || chainKey !== key) t.errorKwh += (SOC_STEP_PCT / 100) * pack
@@ -377,6 +405,7 @@ function rateFields(charging: boolean, t: Totals): RateFields {
       charging && deliveredKw !== null && packKw !== null ? round(deliveredKw - packKw, 3) : null,
     drainKw: !charging && packKw !== null ? round(-packKw, 3) : null,
     packErrorKw: rated ? round(t.errorKwh / packHours, 3) : null,
+    jumpKwh: round(t.jumpKwh, 2),
   }
 }
 

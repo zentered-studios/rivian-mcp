@@ -27,6 +27,7 @@ function rated(
     overheadKw: charging ? kw : null,
     drainKw: charging ? null : kw,
     packErrorKw: errorKw,
+    jumpKwh: 0,
   }
 }
 
@@ -51,6 +52,7 @@ function unrated(
     overheadKw: null,
     drainKw: null,
     packErrorKw: null,
+    jumpKwh: 0,
   }
 }
 
@@ -141,7 +143,7 @@ test('a difference inside the bound says so and how many hours would tighten it'
     text(
       energy([rated('locked', false, 0.052, 0.022, 27), rated('unlocked', false, 0.06, 0.02, 6)]),
     ),
-    /Not charging: no measurable difference yet\. Unlocked minus locked is 0\.008 kW, within \+\/- 0\.042 kW\.\n {2}Drain \(energy leaving the pack\): locked 0\.052 kW \+\/- 0\.022 kW over 27\.0 h, unlocked 0\.060 kW \+\/- 0\.020 kW over 6\.0 h\.\n {2}About 28 h more on each side, each in one unbroken stretch, would bring the bound to 0\.021 kW\./,
+    /Not charging: no measurable difference yet\. Unlocked minus locked is 0\.008 kW, within \+\/- 0\.042 kW\.\n {2}Drain \(energy leaving the pack\): locked 0\.052 kW \+\/- 0\.022 kW over 27\.0 h, unlocked 0\.060 kW \+\/- 0\.020 kW over 6\.0 h\.\n {2}About 28 h more on each side, each in one unbroken stretch, would bring the rounding bound to 0\.021 kW\.\n"\+\/-" covers SoC rounding only\./,
   )
 })
 
