@@ -143,7 +143,7 @@ test('a difference inside the bound says so and how many hours would tighten it'
     text(
       energy([rated('locked', false, 0.052, 0.022, 27), rated('unlocked', false, 0.06, 0.02, 6)]),
     ),
-    /Not charging: no measurable difference yet\. Unlocked minus locked is 0\.008 kW, within \+\/- 0\.030 kW\.\n {2}Drain \(energy leaving the pack\): locked 0\.052 kW \+\/- 0\.022 kW over 27\.0 h, unlocked 0\.060 kW \+\/- 0\.020 kW over 6\.0 h\.\n {2}About 20 h more on each side, each in one unbroken stretch, would bring the bound to 0\.015 kW\.[^]*\n"\+\/-" is a range of about 95 % for the vehicle's charge estimate and its rounding\. It does not cover pack capacity, temperature or wall losses\.$/,
+    /Not charging: no measurable difference yet\. Unlocked minus locked is 0\.008 kW, within \+\/- 0\.030 kW\.\n {2}Drain \(energy leaving the pack\): locked 0\.052 kW \+\/- 0\.022 kW over 27\.0 h, unlocked 0\.060 kW \+\/- 0\.020 kW over 6\.0 h\.\n {2}About 20 h more on each side, each in one unbroken stretch, would bring the bound to 0\.015 kW\.[\s\S]*\n"\+\/-" is a range of about 95 % for the vehicle's charge estimate and its rounding\. It does not cover pack capacity, temperature or wall losses\.$/,
   )
 })
 
