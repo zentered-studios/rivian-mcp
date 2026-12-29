@@ -84,7 +84,7 @@ function energy(
     lockEvents,
     buckets,
     awakeBuckets,
-    stepKwh: 0.14,
+    stretchErrorKwh: 0.14,
   }
 }
 
@@ -105,7 +105,7 @@ test('locked against unlocked while charging: a measurable difference with kWh p
       baseline: null,
       difference: {
         kw: 0.1,
-        errorKw: 0.027,
+        errorKw: 0.019,
         measurable: true,
         kwhPer12h: 1.2,
         kwhPerDay: 2.4,
@@ -116,7 +116,7 @@ test('locked against unlocked while charging: a measurable difference with kWh p
   const lines = answer.lines.join('\n')
   assert.match(
     lines,
-    /^Answer\nCharging: unlocked uses 0\.100 kW \+\/- 0\.027 kW more than locked, 1\.20 kWh per 12 h, 2\.40 kWh per day\./,
+    /^Answer\nCharging: unlocked uses 0\.100 kW \+\/- 0\.019 kW more than locked, 1\.20 kWh per 12 h, 2\.40 kWh per day\./,
   )
   assert.match(
     lines,
@@ -131,19 +131,19 @@ test('a difference inside the bound says so and how many hours would tighten it'
   const [c] = answer.comparisons
   assert.deepEqual(c.difference, {
     kw: 0.008,
-    errorKw: 0.042,
+    errorKw: 0.03,
     measurable: false,
     kwhPer12h: 0.1,
     kwhPerDay: 0.19,
   })
-  // The difference is under half the bound, so the target is half the bound, 0.021 kW. With one
-  // more 0.14 kWh step per side: 0.734 / (27 + H) + 0.26 / (6 + H) is 0.0215 at 27 h, 0.0210 at 28 h.
-  assert.deepEqual(c.moreHours, { hours: 28, boundKw: 0.021 })
+  // The difference is under half the bound, so the target is half the bound, 0.015 kW. One more
+  // stretch per side, root sum of squares: 0.0152 at 19 h, 0.0148 at 20 h.
+  assert.deepEqual(c.moreHours, { hours: 20, boundKw: 0.015 })
   assert.match(
     text(
       energy([rated('locked', false, 0.052, 0.022, 27), rated('unlocked', false, 0.06, 0.02, 6)]),
     ),
-    /Not charging: no measurable difference yet\. Unlocked minus locked is 0\.008 kW, within \+\/- 0\.042 kW\.\n {2}Drain \(energy leaving the pack\): locked 0\.052 kW \+\/- 0\.022 kW over 27\.0 h, unlocked 0\.060 kW \+\/- 0\.020 kW over 6\.0 h\.\n {2}About 28 h more on each side, each in one unbroken stretch, would bring the rounding bound to 0\.021 kW\.\n"\+\/-" covers SoC rounding only\./,
+    /Not charging: no measurable difference yet\. Unlocked minus locked is 0\.008 kW, within \+\/- 0\.030 kW\.\n {2}Drain \(energy leaving the pack\): locked 0\.052 kW \+\/- 0\.022 kW over 27\.0 h, unlocked 0\.060 kW \+\/- 0\.020 kW over 6\.0 h\.\n {2}About 20 h more on each side, each in one unbroken stretch, would bring the bound to 0\.015 kW\.[^]*\n"\+\/-" is a range of about 95 % for the vehicle's charge estimate and its rounding\. It does not cover pack capacity, temperature or wall losses\.$/,
   )
 })
 
@@ -160,7 +160,7 @@ test('locked using more than unlocked is worded that way round', () => {
   )
   assert.match(
     lines,
-    /Charging: locked uses 0\.200 kW \+\/- 0\.020 kW more than unlocked, 2\.40 kWh per 12 h, 4\.80 kWh per day\./,
+    /Charging: locked uses 0\.200 kW \+\/- 0\.014 kW more than unlocked, 2\.40 kWh per 12 h, 4\.80 kWh per day\./,
   )
 })
 
@@ -181,7 +181,7 @@ test('only unlocked rated: compared against time with no lock record, never agai
   assert.deepEqual(charging?.baseline, { kw: 0.225, errorKw: 0.014, hours: 325.1 })
   assert.deepEqual(charging?.difference, {
     kw: 0.089,
-    errorKw: 0.029,
+    errorKw: 0.021,
     measurable: true,
     kwhPer12h: 1.07,
     kwhPerDay: 2.14,
@@ -198,7 +198,7 @@ test('only unlocked rated: compared against time with no lock record, never agai
   )
   assert.match(
     lines,
-    /Charging: unlocked uses 0\.089 kW \+\/- 0\.029 kW more than the baseline, 1\.07 kWh per 12 h, 2\.14 kWh per day\. This is not a locked-against-unlocked result\./,
+    /Charging: unlocked uses 0\.089 kW \+\/- 0\.021 kW more than the baseline, 1\.07 kWh per 12 h, 2\.14 kWh per day\. This is not a locked-against-unlocked result\./,
   )
   assert.match(
     lines,
@@ -269,7 +269,7 @@ test('awake shares per lock state and awake against asleep rates', () => {
       asleep: { kw: 0.2, errorKw: 0.01, hours: 18 },
       difference: {
         kw: 0.105,
-        errorKw: 0.024,
+        errorKw: 0.017,
         measurable: true,
         kwhPer12h: 1.26,
         kwhPerDay: 2.52,
@@ -283,7 +283,7 @@ test('awake shares per lock state and awake against asleep rates', () => {
   )
   assert.match(
     lines,
-    /\n {2}Charging: awake uses 0\.105 kW \+\/- 0\.024 kW more than asleep, 1\.26 kWh per 12 h, 2\.52 kWh per day\./,
+    /\n {2}Charging: awake uses 0\.105 kW \+\/- 0\.017 kW more than asleep, 1\.26 kWh per 12 h, 2\.52 kWh per day\./,
   )
 })
 

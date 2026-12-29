@@ -32,11 +32,18 @@ import { type BatterySample, MIN_DRIVE_M, round } from './stats.ts'
 export const CHARGE_GAP_MS = 10 * 60_000
 /**
  * A rate needs at least this much time covered by battery samples. One SoC step over 2 h is
- * 0.07 kW, about 7 % of a 1 kW charge rate. Each rate also carries its step bound.
+ * 0.07 kW, about 7 % of a 1 kW charge rate. Each rate also carries its error bound.
  */
 export const MIN_RATE_HOURS = 2
 /** SoC resolution in percent. */
 export const SOC_STEP_PCT = 0.1
+/**
+ * 95 % range of the vehicle's SoC estimate over one unbroken stretch, in percent of the pack. Source:
+ * pack energy from SoC against the vehicle's own pack_energy counter, standard deviation 0.76 kWh per
+ * charge session (29 sessions, one vehicle, 2026-11-29 to 2026-12-28). Twice that is 1.1 % of its
+ * 139 kWh pack, rounded to 1.
+ */
+export const SOC_ERROR_PCT = 1
 /**
  * A parked vehicle that is not charging gains no energy, so a SoC rise this large is a correction of
  * the estimate. Recorded 2026-11-29 to 2026-12-28: four corrections of 0.7 to 2.0 % (up to 2.8 kWh)
@@ -135,8 +142,8 @@ export interface RateFields {
   /** Average pack loss while not charging. */
   drainKw: number | null
   /**
-   * Bound on packKw from SoC rounding only: one step per run of covered intervals. The error of the
-   * vehicle's SoC estimate is not in it.
+   * About a 95 % range on packKw: SOC_ERROR_PCT and one rounding step per unbroken stretch of covered
+   * intervals. All are independent, so they combine as the root of the sum of squares.
    */
   packErrorKw: number | null
   /** SoC corrections while not charging, in kWh; not in packKwh. See SOC_JUMP_PCT. */
@@ -177,8 +184,8 @@ export interface ParkedEnergy {
   buckets: ParkedBucket[]
   /** The same parked time by awake or asleep; unknown power states are left out. */
   awakeBuckets: AwakeBucket[]
-  /** One SoC step in kWh at the latest pack capacity; null without battery samples. */
-  stepKwh: number | null
+  /** Error of one unbroken stretch in kWh at the latest pack capacity; null without samples. */
+  stretchErrorKwh: number | null
 }
 
 interface Interval {
@@ -201,7 +208,8 @@ interface Totals {
   deliveredKwh: number
   packKwh: number
   packMs: number
-  errorKwh: number
+  /** Sum of the squared stretch errors, in kWh squared. */
+  errorKwh2: number
   jumpKwh: number
 }
 
@@ -270,13 +278,16 @@ export function parkedEnergy(input: ParkedInput): ParkedEnergy {
     lockEvents: input.lock.filter((e) => e.ts >= from && e.ts <= to && e.value !== UNKNOWN).length,
     buckets,
     awakeBuckets,
-    stepKwh: stepKwh(input.battery),
+    stretchErrorKwh: latestStretchError(input.battery),
   }
 }
 
-function stepKwh(battery: readonly BatterySample[]): number | null {
+/** Error of the energy one unbroken stretch adds to the pack: SoC estimate and rounding. */
+const stretchErrorKwh = (pack: number) => (Math.hypot(SOC_ERROR_PCT, SOC_STEP_PCT) / 100) * pack
+
+function latestStretchError(battery: readonly BatterySample[]): number | null {
   const pack = battery.findLast((b) => b.packCapacityKwh !== null)?.packCapacityKwh
-  return pack == null ? null : round((SOC_STEP_PCT / 100) * pack, 3)
+  return pack == null ? null : round(stretchErrorKwh(pack), 3)
 }
 
 /**
@@ -300,7 +311,7 @@ function accumulate(
         deliveredKwh: 0,
         packKwh: 0,
         packMs: 0,
-        errorKwh: 0,
+        errorKwh2: 0,
         jumpKwh: 0,
       }
       totals.set(key, t)
@@ -363,8 +374,8 @@ function accumulate(
     }
     t.packKwh += changeKwh
     t.packMs += b.ts - a.ts
-    // Within one unbroken run of intervals the steps telescope: one step of error per run.
-    if (chainEnd !== a || chainKey !== key) t.errorKwh += (SOC_STEP_PCT / 100) * pack
+    // Within one unbroken stretch the intervals telescope: only its two ends carry an error.
+    if (chainEnd !== a || chainKey !== key) t.errorKwh2 += stretchErrorKwh(pack) ** 2
     chainEnd = b
     chainKey = key
   }
@@ -404,7 +415,7 @@ function rateFields(charging: boolean, t: Totals): RateFields {
     overheadKw:
       charging && deliveredKw !== null && packKw !== null ? round(deliveredKw - packKw, 3) : null,
     drainKw: !charging && packKw !== null ? round(-packKw, 3) : null,
-    packErrorKw: rated ? round(t.errorKwh / packHours, 3) : null,
+    packErrorKw: rated ? round(Math.sqrt(t.errorKwh2) / packHours, 3) : null,
     jumpKwh: round(t.jumpKwh, 2),
   }
 }

@@ -68,7 +68,7 @@ Another place and period:
 { "since": "2026-11-01", "until": "2026-11-30", "lat": 40.054, "lon": -105.285 }
 ```
 
-`lat` and `lon` go together. A rate needs 2 h covered by battery samples on each side. `+/-` covers rounding of the 0.1 % SoC steps only; the vehicle's SoC estimate can be off by more. SoC jumps of 0.5 % or more while not charging are left out and listed.
+`lat` and `lon` go together. A rate needs 2 h covered by battery samples on each side. `+/-` is a range of about 95 % for the vehicle's charge estimate and its rounding. It does not cover pack capacity, temperature or wall losses. SoC jumps of 0.5 % or more while not charging are left out and listed.
 
 ## Lock and power changes (Cloudflare only)
 

@@ -448,7 +448,7 @@ export function registerTools(server: McpServer, env: Env): void {
         'time (outside recorded drives) is split by lock state and by charging; each bucket reports',
         'hours, hours per power state, kWh delivered, kWh change in the pack (SoC times capacity) and',
         `average kW. A rate needs at least ${MIN_RATE_HOURS} h covered by battery samples and carries a bound`,
-        'for rounding of the 0.1 % SoC steps only; the error of the vehicle SoC estimate comes on top.',
+        'for the vehicle SoC estimate and rounding, not for pack capacity, temperature or wall losses.',
         'Time with no recorded lock state is its own unknown bucket;',
         'lock changes are recorded only since lock recording was added. Parked stretches where the',
         'odometer moved 2 km or more between drives (driving the recorder missed) are left out and',

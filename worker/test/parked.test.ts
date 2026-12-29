@@ -121,7 +121,7 @@ test('parked energy splits garage time by lock state and charging', () => {
       overheadKw: null,
       drainKw: 0.052,
       // Four unbroken runs of intervals, one 0.14 kWh step each, over 27 h.
-      packErrorKw: 0.021,
+      packErrorKw: 0.104,
       jumpKwh: 0,
     },
     {
@@ -136,7 +136,7 @@ test('parked energy splits garage time by lock state and charging', () => {
       packKw: 1.05,
       overheadKw: 0.21,
       drainKw: null,
-      packErrorKw: 0.023,
+      packErrorKw: 0.234,
       jumpKwh: 0,
     },
     {
@@ -151,13 +151,13 @@ test('parked energy splits garage time by lock state and charging', () => {
       packKw: -0.14,
       overheadKw: null,
       drainKw: 0.14,
-      packErrorKw: 0.07,
+      packErrorKw: 0.703,
       jumpKwh: 0,
     },
   ])
   assert.equal(canCompare(result), true)
   // 0.1 % of 140 kWh.
-  assert.equal(result.stepKwh, 0.14)
+  assert.equal(result.stretchErrorKwh, 1.407)
 })
 
 test('a battery interval that spans a drive or a lock change is left out', () => {
@@ -231,7 +231,7 @@ test('awake and asleep time get their own rates, across lock states', () => {
       packKw: 1.05,
       overheadKw: 0.21,
       drainKw: null,
-      packErrorKw: 0.023,
+      packErrorKw: 0.234,
       jumpKwh: 0,
     },
     {
@@ -247,7 +247,7 @@ test('awake and asleep time get their own rates, across lock states', () => {
       overheadKw: null,
       drainKw: 0.058,
       // Three unbroken runs, one 0.14 kWh step each, over 29 h.
-      packErrorKw: 0.014,
+      packErrorKw: 0.084,
       jumpKwh: 0,
     },
   ])
@@ -302,6 +302,14 @@ test('a missing counter value neither resets nor adds', () => {
 test('a session that opens without a counter value starts from zero', () => {
   // The payload omits 0: 28 of 38 recorded sessions open this way, 0.1 three minutes later.
   assert.equal(delivered([null, null, null, 0.1, 0.1, 0.2]), 0.2)
+})
+
+test('errors of separate stretches combine as the root of the sum of squares', () => {
+  // Four locked stretches over 27 h: twice the error of one, 1.005 % of 140 kWh, not four times.
+  const { buckets, stretchErrorKwh } = parkedEnergy(scenario())
+  const locked = buckets.find((b) => b.lock === 'locked' && !b.charging)
+  assert.equal(stretchErrorKwh, 1.407)
+  assert.equal(locked?.packErrorKw, Number(((Math.sqrt(4) * 1.407) / 27).toFixed(3)))
 })
 
 test('a SoC jump while not charging is a corrected estimate, not energy', () => {
@@ -484,10 +492,10 @@ test('describeParked reports the rates per bucket', () => {
   assert.match(text, /Locked, charging: 6\.0 h \(power: unknown 6\.0 h\)/)
   assert.match(
     text,
-    /Delivered 7\.56 kWh \(1\.260 kW\)\. Into pack 6\.30 kWh over 6\.0 h covered by battery samples \(1\.050 kW \+\/- 0\.023 kW\)\. Overhead 0\.210 kW\./,
+    /Delivered 7\.56 kWh \(1\.260 kW\)\. Into pack 6\.30 kWh over 6\.0 h covered by battery samples \(1\.050 kW \+\/- 0\.234 kW\)\. Overhead 0\.210 kW\./,
   )
   assert.match(text, /Unlocked, not charging: 2\.0 h/)
-  assert.match(text, /drain 0\.140 kW \+\/- 0\.070 kW/)
+  assert.match(text, /drain 0\.140 kW \+\/- 0\.703 kW/)
   assert.match(text, /Other places: 40\.100, -105\.100 9\.0 h\./)
 })
 
@@ -547,14 +555,14 @@ test('describeParked opens with the answer, after the period and place lines', (
   assert.match(lines[2], /^37\.0 h parked there;/)
   assert.equal(lines[3], '')
   assert.equal(lines[4], 'Answer')
-  // Not charging: 0.140 kW unlocked against 0.052 kW locked, bounds 0.070 and 0.021.
+  // Not charging: 0.140 kW unlocked against 0.052 kW locked, bounds 0.703 and 0.104.
   assert.equal(
     lines[5],
-    'Charging: only locked has a rate, overhead 0.210 kW +/- 0.023 kW over 6.0 h. No baseline: time with no lock record has no rate while charging either.',
+    'Charging: only locked has a rate, overhead 0.210 kW +/- 0.234 kW over 6.0 h. No baseline: time with no lock record has no rate while charging either.',
   )
   assert.equal(
     lines[6],
-    'Not charging: no measurable difference yet. Unlocked minus locked is 0.088 kW, within +/- 0.091 kW.',
+    'Not charging: no measurable difference yet. Unlocked minus locked is 0.088 kW, within +/- 0.711 kW.',
   )
   const at = (pattern: RegExp) => lines.findIndex((l) => pattern.test(l))
   assert.ok(at(/^Other places:/) > at(/^Answer$/))

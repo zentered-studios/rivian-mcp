@@ -2,9 +2,9 @@
 // for get_parked_energy. Pure functions, no I/O.
 //
 // A comparison needs a rate on both sides in the same charging state: overhead (delivered minus
-// pack gain) while charging, drain (pack loss) while not. The difference carries the sum of the
-// two SoC bounds and is measurable only when it is larger than that sum. The bounds cover SoC
-// rounding, not the error of the vehicle's SoC estimate, and the text says so. With one side rated, it
+// pack gain) while charging, drain (pack loss) while not. The two bounds are independent, so the
+// difference carries the root of the sum of their squares, and is measurable only when it is larger
+// than that. The text says what the bounds cover. With one side rated, it
 // is compared against time with no lock record, which mixes locked and unlocked: a baseline,
 // never a locked-against-unlocked result. Awake (ready or go) against asleep (sleep or standby)
 // follows the same rules.
@@ -18,7 +18,6 @@ import {
   type ParkedEnergy,
   type PowerBucket,
   type RateFields,
-  SOC_STEP_PCT,
 } from './parked.ts'
 
 /**
@@ -49,7 +48,7 @@ export function canCompare(result: ParkedEnergy): boolean {
 
 export type Metric = 'overhead' | 'drain'
 
-/** A rate with its SoC bound and the hours covered by battery samples behind it. */
+/** A rate with its error bound and the hours covered by battery samples behind it. */
 export interface Rate {
   kw: number
   errorKw: number
@@ -59,7 +58,7 @@ export interface Rate {
 export interface Difference {
   /** First minus second: unlocked minus locked, side minus baseline, awake minus asleep. */
   kw: number
-  /** The two SoC bounds added. */
+  /** Root of the sum of the squares of the two bounds. */
   errorKw: number
   /** True when |kw| is larger than errorKw. */
   measurable: boolean
@@ -132,8 +131,8 @@ const AWAKE_POWER: Record<'awake' | 'asleep', PowerBucket[]> = {
   awake: ['ready', 'go'],
   asleep: ['sleep', 'standby'],
 }
-const ROUNDING_NOTE =
-  '"+/-" covers SoC rounding only. The vehicle\'s SoC estimate can be off by more, so a difference just above it is not proof.'
+const BOUND_NOTE =
+  '"+/-" is a range of about 95 % for the vehicle\'s charge estimate and its rounding. It does not cover pack capacity, temperature or wall losses.'
 const GROUP_TEXT = { awake: 'awake (ready or go)', asleep: 'asleep (sleep or standby)' }
 
 const round = (n: number, digits: number) => Number(n.toFixed(digits))
@@ -151,7 +150,7 @@ function rate(b: RateFields | undefined, metric: Metric): Rate | null {
 
 function difference(a: Rate, b: Rate): Difference {
   const kwValue = round(a.kw - b.kw, 3)
-  const errorKw = round(a.errorKw + b.errorKw, 3)
+  const errorKw = round(Math.hypot(a.errorKw, b.errorKw), 3)
   return {
     kw: kwValue,
     errorKw,
@@ -162,21 +161,23 @@ function difference(a: Rate, b: Rate): Difference {
 }
 
 /**
- * Hours to add on each side, each in one unbroken stretch that adds one SoC step, until the
+ * Hours to add on each side, each in one unbroken stretch that adds one stretch error, until the
  * combined bound reaches the difference, or half the bound when the difference is smaller.
  */
 function moreHours(
   a: Rate,
   b: Rate,
   d: Difference,
-  stepKwh: number | null,
+  stretchErrorKwh: number | null,
 ): LockComparison['moreHours'] {
-  if (d.measurable || stepKwh === null) return null
+  if (d.measurable || stretchErrorKwh === null) return null
   const boundKw = round(Math.max(Math.abs(d.kw), d.errorKw / 2), 3)
   if (boundKw <= 0) return null
   const bound = (extra: number) =>
-    (a.errorKw * a.hours + stepKwh) / (a.hours + extra) +
-    (b.errorKw * b.hours + stepKwh) / (b.hours + extra)
+    Math.hypot(
+      Math.hypot(a.errorKw * a.hours, stretchErrorKwh) / (a.hours + extra),
+      Math.hypot(b.errorKw * b.hours, stretchErrorKwh) / (b.hours + extra),
+    )
   let hi = 1
   while (bound(hi) > boundKw) hi *= 2
   let lo = 0
@@ -216,7 +217,7 @@ export function parkedAnswer(result: ParkedEnergy): ParkedAnswer {
     const label = capital(state(charging))
     if (locked && unlocked) {
       const d = difference(unlocked, locked)
-      const more = moreHours(unlocked, locked, d, result.stepKwh)
+      const more = moreHours(unlocked, locked, d, result.stretchErrorKwh)
       comparisons.push({
         charging,
         metric,
@@ -235,7 +236,7 @@ export function parkedAnswer(result: ParkedEnergy): ParkedAnswer {
       )
       if (more) {
         sections.push(
-          `  About ${more.hours} h more on each side, each in one unbroken stretch, would bring the rounding bound to ${kw(more.boundKw)}.`,
+          `  About ${more.hours} h more on each side, each in one unbroken stretch, would bring the bound to ${kw(more.boundKw)}.`,
         )
       }
       continue
@@ -304,7 +305,6 @@ export function parkedAnswer(result: ParkedEnergy): ParkedAnswer {
     lines.push(`No locked-against-unlocked answer yet: ${onlyOne.join('; ')}.`)
   }
   lines.push(...sections)
-  if (sections.length > 0) lines.push(ROUNDING_NOTE)
   if (!noLockData && missing.length > 0) {
     lines.push(
       'Missing for a locked-against-unlocked answer:',
@@ -317,6 +317,9 @@ export function parkedAnswer(result: ParkedEnergy): ParkedAnswer {
     )
   }
   lines.push(...awakeLines(shares, awake, result.awakeBuckets))
+  if ([...result.buckets, ...result.awakeBuckets].some((b) => b.packErrorKw !== null)) {
+    lines.push(BOUND_NOTE)
+  }
   return { status, comparisons, missing, shares, awake, lines }
 }
 
@@ -503,7 +506,7 @@ export function describeParked(
   }
   lines.push(
     '',
-    `Rates need ${MIN_RATE_HOURS} h of battery sample coverage. "+/-" is the rounding bound of the ${SOC_STEP_PCT} % SoC steps; a difference adds the two bounds. Battery intervals that span a drive or a change of the bucket's state (lock or power, and charging) are left out of its pack figures.`,
+    `Rates need ${MIN_RATE_HOURS} h of battery sample coverage. Battery intervals that span a drive or a change of the bucket's state (lock or power, and charging) are left out of its pack figures.`,
   )
   return lines.join('\n')
 }
