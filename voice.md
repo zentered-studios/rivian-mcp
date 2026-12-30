@@ -30,7 +30,7 @@ The right column shows the tone:
 | Not this | This |
 | --- | --- |
 | Leverage advanced telemetry to optimize your vehicle's energy profile. | Ask how much energy the car used parked overnight, and on what. |
-| Deploy the Worker and configure the OAuth flow. | Select **Deploy**, then sign in with your Rivian account. |
+| Deploy the Worker and configure the OAuth flow. | Select **Deploy**. Cloudflare shows your address when it is done. |
 
 ## Where it changes
 
