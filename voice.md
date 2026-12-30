@@ -27,19 +27,19 @@ From the README:
 
 The right column shows the tone:
 
-| Not this | This |
-| --- | --- |
-| Leverage advanced telemetry to optimize your vehicle's energy profile. | Ask how much energy the car used parked overnight, and on what. |
-| Deploy the Worker and configure the OAuth flow. | Select **Deploy**. Cloudflare shows your address when it is done. |
+| Not this                                                               | This                                                              |
+| ---------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| Leverage advanced telemetry to optimize your vehicle's energy profile. | Ask how much energy the car used parked overnight, and on what.   |
+| Deploy the Worker and configure the OAuth flow.                        | Select **Deploy**. Cloudflare shows your address when it is done. |
 
 ## Where it changes
 
-| Venue | How it sounds |
-| --- | --- |
-| README and setup guide | The full voice. |
-| Safety, sign-in and data handling | Exact and complete. No jokes. |
-| Tool descriptions | Written for a model: precise, with units. |
-| Forum and Reddit replies | An owner helping an owner. Say that you work on it. |
+| Venue                             | How it sounds                                       |
+| --------------------------------- | --------------------------------------------------- |
+| README and setup guide            | The full voice.                                     |
+| Safety, sign-in and data handling | Exact and complete. No jokes.                       |
+| Tool descriptions                 | Written for a model: precise, with units.           |
+| Forum and Reddit replies          | An owner helping an owner. Say that you work on it. |
 
 American English. No em dashes, exclamation marks or emoji.
 
