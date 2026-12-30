@@ -4,6 +4,10 @@
 
 **This project is READ ONLY against the Rivian API.** Never add GraphQL mutations that write, update, or send commands. The only allowed mutations are `CreateCSRFToken`, `Login`, and `LoginWithOTP` (authentication). No `sendVehicleCommand`, `setVehicleName`, `setChargingSchedules`, or any other write operation.
 
+## Voice
+
+**Public copy follows [`voice.md`](voice.md).** Read it before you write or edit the README, docs, release announcements or a post, and run its checklist before you hand the text over. It decides how copy sounds, also where a personal style guide says otherwise.
+
 ## Commands
 
 ```sh
